@@ -1,0 +1,17 @@
+/node_modules/
+/.env
+/.env.*
+/.vscode/
+Thumbs.db
+.DS_Store
+
+/docs/*
+!/docs/1.jpg
+!/docs/4.png
+!/docs/10.jpg
+!/docs/11.jpg
+!/docs/原型受力标定.md
+
+/池畔体验改造方案.md
+/第一人称沿岸操控方案.md
+/钓鱼模拟游戏设计案.md

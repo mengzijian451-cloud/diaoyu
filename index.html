@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#102a26">
+  <title>钓途 · 真实钓鱼模拟</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="workbench.css">
+</head>
+<body>
+<main id="game-shell">
+  <section class="screen menu-screen" id="home" aria-label="钓途主菜单">
+    <div class="menu-photo" aria-hidden="true"></div>
+    <div class="menu-shade" aria-hidden="true"></div>
+    <div class="home-panel">
+      <div class="wordmark"><h1>钓途</h1><p>THE LONGEST CAST</p><small>真 实 钓 鱼 模 拟</small></div>
+      <nav class="main-actions" aria-label="主菜单">
+        <button class="glass primary" id="start-pond-demo" data-route="demo"><i class="glyph rod-icon" aria-hidden="true"></i>村口野塘试玩</button>
+        <button class="glass" id="continue"><i class="glyph hook-icon" aria-hidden="true"></i>继续垂钓</button>
+        <button class="glass" data-route="maps"><i class="glyph mountains-icon" aria-hidden="true"></i>选择钓场</button>
+        <button class="glass" data-workbench="gear"><i class="glyph hook-icon" aria-hidden="true"></i>装备与饵料</button>
+        <button class="glass" data-workbench="profile"><i class="glyph person-icon" aria-hidden="true"></i>钓手档案</button>
+        <button class="glass" data-workbench="settings"><i class="glyph settings-icon" aria-hidden="true">⌾</i>设置</button>
+      </nav>
+      <p class="home-resume" id="resume-note"></p>
+    </div>
+    <aside class="weather-spine glass" id="home-weather" aria-label="当前天气"></aside>
+  </section>
+
+  <section class="screen demo-screen" id="demo" hidden aria-labelledby="demo-title">
+    <div class="background-water" aria-hidden="true"></div>
+    <div class="demo-layout">
+      <header>
+        <button class="back-link" data-route="home">‹ 主菜单</button>
+        <h1 id="demo-title">村口野塘</h1>
+        <p>同一尾鲤鱼，同一个落点。换个站位，看这一竿怎么打。</p>
+      </header>
+      <div class="demo-columns">
+        <div class="demo-stations" id="demo-stations" aria-label="选择岸边站位"></div>
+        <aside class="demo-plot glass">
+          <h2>三处站位与落点</h2>
+          <canvas id="demo-map" width="402" height="252" aria-label="三处站位到同一个落点的俯视图"></canvas>
+          <p id="demo-rig">3.6 米固定线手竿 · 稳漂 · 玉米贴底</p>
+        </aside>
+      </div>
+      <footer class="demo-prepare-actions">
+        <p>站到岸边再抛竿。每次重试恢复相同的鱼、钓组和初始体力。</p>
+        <div class="demo-entry-buttons">
+          <button class="glass" id="demo-natural-pond" type="button">自然野塘 · 选时段</button>
+          <button class="glass primary" id="demo-enter" type="button">到碎石岸</button>
+        </div>
+      </footer>
+    </div>
+  </section>
+
+  <section class="screen atlas-screen" id="maps" hidden>
+    <div class="atlas-inner">
+      <header class="screen-heading">
+        <div><button class="back-link" data-route="home">‹ 主菜单</button><h1>选择钓场</h1><p>不同水域，鱼种、深度与力量各不相同</p></div>
+        <output class="weather-chip" id="map-weather"></output>
+      </header>
+      <div id="map-cards" class="map-cards" aria-label="选择地图"></div>
+      <footer class="map-footer">
+        <section class="depth-preview glass"><h2 id="depth-title"></h2><div class="depth-preview-chart"><canvas id="depth-chart" width="340" height="100" aria-label="水深剖面"></canvas><div id="depth-legend"></div></div></section>
+        <div class="enter-map"><output id="map-lock"></output><button class="glass" id="preview-water">第一人称看地图</button><button class="glass primary" id="enter-water">进入钓场</button></div>
+      </footer>
+    </div>
+  </section>
+
+  <section class="screen prepare-screen" id="prepare" hidden>
+    <div class="background-water" aria-hidden="true"></div>
+    <div class="prep-layout">
+      <header class="glass prep-heading"><div><h1>抛竿准备</h1><p>CAST PREPARATION</p></div><output class="pill" id="prep-temperature"></output></header>
+      <div class="prep-columns">
+        <div class="prep-current">
+          <section class="glass prep-bait"><header><h2>当前饵料</h2><button class="mini-button" data-workbench="bait">更换饵料</button></header><div id="prep-bait-art" class="bait-art"></div><strong id="prep-bait-name"></strong><p id="prep-bait-note"></p></section>
+          <section class="glass prep-positions"><h2>钓点站位</h2><div id="prep-spots"></div></section>
+        </div>
+        <section class="glass prep-depth">
+          <div class="prep-water-condition" id="prep-pond-condition" hidden>
+            <div class="prep-pond-choice">
+              <label for="pond-daypart">出钓时段</label>
+              <select id="pond-daypart" aria-describedby="prep-daypart-note"></select>
+              <p id="prep-daypart-note"></p>
+            </div>
+            <div class="prep-pond-choice">
+              <label for="pond-condition">出钓水情</label>
+              <select id="pond-condition" aria-describedby="prep-condition-note"></select>
+              <p id="prep-condition-note"></p>
+            </div>
+          </div>
+          <h2>水层剖面</h2><div id="prep-layers"></div>
+        </section>
+      </div>
+      <div class="glass prep-metrics"><div><span>抛投距离</span><strong id="prep-range"></strong></div><div><span>浮漂</span><strong id="prep-float"></strong></div><div><span>设定钓层</span><strong id="prep-rig-depth"></strong></div></div>
+      <footer class="prep-actions"><button class="glass" data-route="maps">返回钓场</button><button class="glass" data-workbench="gear">预装钓组</button><button id="start-cast" class="glass primary">到岸边找钓位</button></footer>
+      <output class="prep-note" id="prep-note"></output>
+    </div>
+  </section>
+
+  <section class="screen play-screen" id="play" hidden>
+    <canvas id="pond" tabindex="0" width="1360" height="768" aria-label="第一人称钓场"></canvas>
+    <div id="stage-shade" aria-hidden="true"></div>
+    <nav class="play-toolbar" aria-label="钓场操作">
+      <button class="glass" data-route="home">‹ 菜单</button><button class="glass" id="play-prepare">抛竿准备</button>
+      <button class="glass" data-workbench="gear">装备</button><button class="glass" id="toggle-map">水域图 M</button>
+      <button class="glass" data-route="guide">搏鱼指南</button><button class="glass" data-route="debug">张力记录</button>
+      <button class="glass" id="equip-field" hidden>取出鱼竿 E</button>
+      <button class="glass" id="bait-field" hidden>挂饵 H</button>
+      <button class="glass toolbar-end" id="fullscreen">全屏</button>
+      <button class="glass" id="lock-mouse" type="button" aria-pressed="false">锁定鼠标</button>
+      <button class="glass" id="field-view" type="button" aria-pressed="false">少提示 U</button>
+      <button class="glass" id="demo-cast-style" hidden aria-pressed="false">正抛 V</button>
+      <button class="glass" id="demo-recenter" hidden>看向落点</button>
+      <button class="glass" id="demo-sound" type="button" aria-pressed="true">声音开</button>
+      <button class="glass" id="end-visit" hidden></button>
+    </nav>
+    <div class="area-card glass"><strong id="play-location"></strong><span id="play-daypart" hidden></span><span id="play-condition" hidden></span><span id="bait-label">待用饵料</span><b id="play-bait"></b><span id="play-hook-depth" hidden></span></div>
+    <div class="tension-hud" id="tension-hud"><strong id="tension-title">张力 0%</strong><canvas id="tension-arc" width="540" height="92" aria-label="实时鱼线张力"></canvas><small id="tension-note">线组负荷 · 长时间松线易脱钩</small><small id="load-note" hidden></small><small id="reel-note" hidden></small></div>
+    <div class="footing-chip" id="play-footing"></div>
+    <section class="water-hud glass" id="water-hud" aria-label="水中状态" hidden>
+      <strong id="water-status"></strong>
+      <label class="water-meter" id="water-stamina-label" for="water-stamina">耐力 <output id="water-energy-text"></output></label>
+      <progress id="water-stamina" aria-labelledby="water-stamina-label" max="100" value="100"></progress>
+      <label class="water-meter" id="water-breath-label" for="water-breath">憋气 <output id="water-breath-text"></output></label>
+      <progress id="water-breath" aria-labelledby="water-breath-label" max="15" value="15"></progress>
+      <button class="mini-button" id="control-dive" type="button" aria-describedby="dive-hint">按住潜水 Z</button>
+      <small id="dive-hint">浮出水面换气</small>
+    </section>
+    <div class="fight-hud" id="fight-hud">
+      <div class="fight-meters">
+        <div class="fight-meter glass"><label for="human-stamina">人 · 耐力</label><div class="meter-well"><span id="human-stamina" role="meter" aria-label="人的耐力"></span></div><output id="human-number"></output></div>
+        <div class="fight-meter fish-stamina glass"><label for="fish-stamina">鱼 · 体力</label><div class="meter-well"><span id="fish-stamina" role="meter" aria-label="鱼的体力"></span></div><output id="fish-number"></output></div>
+      </div>
+      <div class="fight-progress"><span>遛鱼进度</span><div><b id="fight-progress"></b></div></div>
+    </div>
+    <section class="gear-hud glass"><strong id="gear-label">预装钓组</strong><div id="equipped-summary"></div></section>
+    <div class="control-hud" aria-label="辅助操作">
+      <button class="glass" id="control-steps"><i aria-hidden="true">✥</i><span>走位较劲</span><small>WASD</small></button>
+      <button class="glass" id="control-brace" aria-pressed="false"><i aria-hidden="true">⊥</i><span>原地硬顶</span><small>空格</small></button>
+      <button class="glass" id="control-rod"><i aria-hidden="true">◉</i><span>控竿方向</span><small>按住左键拖动</small></button>
+      <button class="glass" id="control-reel"><i aria-hidden="true">⊙</i><span>收放线</span><small>滚轮后收 · 前放</small></button>
+      <div id="control-expansion" class="glass control-expansion" hidden></div>
+    </div>
+    <div class="touch-controls" id="touch-controls" hidden aria-label="触屏钓鱼操作">
+      <div class="touch-left" aria-label="走位与钓组">
+        <div class="touch-buttons" id="touch-gear-row">
+          <button class="glass" type="button" id="touch-gear">取竿</button>
+          <button class="glass" type="button" id="touch-bait">换饵</button>
+          <button class="glass" type="button" id="touch-hook">挂饵</button>
+        </div>
+        <div class="touch-move-row">
+          <div id="touch-move" role="group" aria-label="拖动摇杆走位"><span aria-hidden="true" class="touch-stick-mark">走位</span><span id="touch-knob" aria-hidden="true"></span></div>
+          <div class="touch-side-actions" id="touch-side-actions">
+            <button class="glass" type="button" id="touch-stance">顶住</button>
+            <button class="glass" type="button" id="touch-stop">收竿</button>
+          </div>
+        </div>
+      </div>
+      <div class="touch-right" aria-label="视角、竿线与抄网">
+        <div class="touch-line-actions" role="group" aria-label="收放线与追鱼">
+          <div class="touch-buttons" id="touch-reel" hidden>
+            <button class="glass" type="button" id="touch-retrieve-line" aria-label="按住收线，拖动可同时控竿">收线</button>
+            <button class="glass" type="button" id="touch-feed-line" aria-label="按住放线，拖动可同时控竿">放线</button>
+          </div>
+          <button class="glass" type="button" id="touch-track" aria-pressed="false" hidden>追鱼</button>
+        </div>
+        <div class="touch-buttons touch-swipes" role="group" aria-label="拖动视角和鱼竿">
+          <div id="touch-drag" class="touch-swipe" role="group" aria-label="滑动转头">
+            <span class="touch-swipe-mark" aria-hidden="true">✥</span><span>转头</span>
+          </div>
+          <div id="touch-rod-drag" class="touch-swipe" role="group" aria-label="拖动鱼竿" aria-disabled="true">
+            <span class="touch-swipe-mark" aria-hidden="true">↗</span><span>控竿</span>
+          </div>
+        </div>
+        <div class="touch-buttons" id="touch-catch">
+          <button class="glass primary" type="button" id="touch-cast">抛竿</button>
+          <button class="glass" type="button" id="touch-net">抄网</button>
+        </div>
+      </div>
+    </div>
+    <section class="scene-message glass" aria-live="polite">
+      <div><strong id="scene-status"></strong><p id="scene-instruction"></p></div>
+      <div class="demo-float" id="demo-float" hidden aria-label="漂相信号">
+        <span class="demo-float-water" aria-hidden="true"></span><span class="demo-float-stem" aria-hidden="true"></span>
+      </div>
+      <button class="mini-button" id="do-action"></button>
+    </section>
+    <ol class="demo-course" id="demo-course" aria-label="本竿进度" hidden><li>备钓</li><li>抛竿</li><li>看漂</li><li>遛鱼</li><li>抄鱼</li></ol>
+    <div class="capture-note" id="capture-note">移动鼠标转头 · 左键拖竿 · 右击抄网</div>
+  </section>
+
+  <section class="screen guide-screen" id="guide" hidden>
+    <header class="guide-heading"><button class="back-link" data-route="play">‹ 返回钓场</button><h1>搏鱼全过程状态分解图</h1><p>咬钩刺鱼 → 冲刺 → 对峙 → 洗鳃跳水 → 力竭抄鱼</p></header>
+    <div id="guide-cards" class="guide-grid"></div>
+    <div class="guide-rules glass"><div><b>核心博弈</b><p>顺冲卸力，回游补线，用线张力和竿的弯曲消耗鱼的体力。</p></div><div><b>失稳与落水</b><p>持竿时单手划水，可送竿卸力。紧急时按 G 松竿，转为双手划水。口鼻露出水面后才能换气。</p></div><div><b>节奏口诀</b><p>冲刺时让它跑，回游时把线带住，近岸稳住再下网。</p></div></div>
+    <button class="glass primary guide-practice" id="start-drill">开始遛鱼练习</button>
+  </section>
+
+  <section class="screen debug-screen" id="debug" hidden>
+    <header><div><h1>TENSION DEBUG PANEL</h1><p>张力时间曲线调试面板</p></div><div class="debug-actions"><button class="glass" id="trace-back" data-route="play">返回钓场</button><button class="glass" id="record-trace">继续记录</button><button class="glass" id="export-trace">导出 CSV</button></div></header>
+    <canvas id="trace-chart" width="1230" height="360" aria-label="历史张力曲线"></canvas>
+    <div class="debug-bottom"><dl id="debug-values"></dl><div class="debug-note"><b>记录范围</b><p>当前及最近一次遛鱼的实际采样，张力按当前线组最弱部件的承载上限归一。</p><p id="trace-sample-count"></p></div></div>
+  </section>
+
+  <section class="screen result-screen" id="result" hidden aria-labelledby="result-title">
+    <div class="result-atmosphere" aria-hidden="true"></div>
+    <div id="result-body"></div>
+  </section>
+  <section class="screen workbench-screen" id="systems-root" hidden aria-label="装备与钓手档案"></section>
+  <output id="toast" class="toast" aria-live="polite" hidden></output>
+  <noscript>启用 JavaScript 后即可进入钓途。</noscript>
+</main>
+<script defer src="world.js"></script>
+<script defer src="waters.js"></script>
+<script defer src="pond-demo.js"></script>
+<script defer src="tackle.js"></script>
+<script defer src="angler.js"></script>
+<script defer src="ecology.js"></script>
+<script defer src="line-contact.js"></script>
+<script defer src="cast-flight.js"></script>
+<script defer src="hook-set.js"></script>
+<script defer src="simulation.js"></script>
+<script defer src="scene.js"></script>
+<script defer src="fish-mesh.js"></script>
+<script defer src="first-person-tackle.js"></script>
+<script defer src="terrain-plane-gl.js"></script>
+<script defer src="first-person.js"></script>
+<script defer src="view-motion.js"></script>
+<script defer src="input.js"></script>
+<script defer src="touch-controls.js"></script>
+<script defer src="career.js"></script>
+<script defer src="readouts.js"></script>
+<script defer src="pond-audio.js"></script>
+<script defer src="pond-demo-ui.js"></script>
+<script defer src="workbench.js"></script>
+<script defer src="game.js"></script>
+</body>
+</html>
