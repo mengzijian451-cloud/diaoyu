@@ -457,7 +457,7 @@
     const air = landed ? 0 : Math.max(0, fish.air ?? 0);
     const jumping = air > 0.12;
     if (view.submerged) {
-      if (jumping || landed) return;
+      if (jumping || landed || view.sceneOwnsFightFish) return;
       const z = -fishDepth * 23;
       const center = project(fish.x, fish.y, z);
       if (center && !view.occluded?.(fish.x, fish.y, z)) {

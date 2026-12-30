@@ -891,8 +891,6 @@
     if(view==='first') {
       const population = simulation.ecology.visibleFish();
       if (state.comparison?.swimmer) population.push(state.comparison.swimmer);
-      const fish = state.fish;
-      if (state.phase === 'fight' && fish && !state.netMotion?.capture && (fish.air ?? 0) <= 0.12) population.push(fish);
       perspective.render(state,{...options,...camera,looking:input.locked,rodControl:input.rodControl || touchControls.rodActive,touch:touchControls.visible,population});
       perspectiveDrawn=true;
     } else {

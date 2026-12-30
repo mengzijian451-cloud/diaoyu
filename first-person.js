@@ -143,9 +143,13 @@
   }
 
   const assetsByDocument = new WeakMap();
+  const proceduralSpritesByDocument = new WeakMap();
   const mirroredSprites = new WeakMap();
   const dimSprites = new WeakMap();
   const shadedColors = new WeakMap();
+  const shoreFadeSeconds = 0.75;
+  const shoreFadeSteps = 12;
+  const defaultSprite = prop => prop.sprite;
 
   function lightPaint(color, light) {
     if (!light) return color;
@@ -212,42 +216,69 @@
     return new Promise((resolve) => {
       const script = document.createElement('script');
       script.src = 'assets/shore-material-data.js';
-      script.addEventListener('load', () => {
-        const pack = document.defaultView.FishingShoreMaterialData;
-        if (!pack) return resolve(null);
-        const data = Uint8Array.from(atob(pack.luminance), (value) => value.charCodeAt(0));
-        resolve({ data, size: pack.tileSize });
-      }, { once: true });
+      script.addEventListener('load', () => resolve(document.defaultView.FishingShoreMaterialData), { once: true });
       script.addEventListener('error', () => resolve(null), { once: true });
       document.head.append(script);
-    });
+    }).then(pack => {
+      const size = pack?.tileSize;
+      if (!Number.isSafeInteger(size) || size < 1) return null;
+      const data = Uint8Array.from(atob(pack.luminance), (value) => value.charCodeAt(0));
+      return data.length === size * size * 4 ? { data, size } : null;
+    }).catch(() => null);
   }
 
   function naturalAssets(document) {
     if (assetsByDocument.has(document)) return assetsByDocument.get(document);
-    const result = Promise.all([materialFrom(document), imageFrom(document, 'assets/shore-props.webp'),
-      imageFrom(document, 'assets/shore-horizons.webp')]).then(([materials, props, horizon]) => {
-        if (!props) return { materials, sprites: null, horizon };
-        const bounds = [
-          [0.031, 0.001, 0.40, 0.553], [0.496, 0.001, 0.495, 0.553],
-          [0.016, 0.598, 0.408, 0.365], [0.431, 0.737, 0.563, 0.205],
-        ];
-        const sizes = [[250, 350], [312, 350], [230, 212], [330, 121]];
-        const sprites = bounds.map(([sx, sy, width, height], index) => {
-          const [w, h] = sizes[index];
-          return [-1, 1].map((direction) => {
-            const icon = surface(document, w, h);
-            const ctx = icon.getContext('2d');
-            ctx.translate(direction < 0 ? w : 0, 0);
-            ctx.scale(direction, 1);
-            ctx.drawImage(props, sx * props.width, sy * props.height, width * props.width, height * props.height, 0, 0, w, h);
-            return icon;
-          });
-        });
-        return { materials, sprites, horizon };
-      }).catch(() => ({ materials: null, sprites: null, horizon: null }));
+    const result = {
+      ground: materialFrom(document),
+      horizon: imageFrom(document, 'assets/shore-horizons.webp'),
+      sprites: imageFrom(document, 'assets/shore-props.webp').then(image => image && cutShoreSprites(document, image)).catch(() => null),
+    };
     assetsByDocument.set(document, result);
     return result;
+  }
+
+  function cutShoreSprites(document, image) {
+    const bounds = [
+      [0.031, 0.001, 0.40, 0.553], [0.496, 0.001, 0.495, 0.553],
+      [0.016, 0.598, 0.408, 0.365], [0.431, 0.737, 0.563, 0.205],
+    ];
+    const sizes = [[250, 350], [312, 350], [230, 212], [330, 121]];
+    return bounds.map(([sx, sy, width, height], index) => {
+      const [w, h] = sizes[index];
+      return [-1, 1].map(direction => {
+        const icon = surface(document, w, h);
+        const ctx = icon.getContext('2d');
+        ctx.translate(direction < 0 ? w : 0, 0);
+        ctx.scale(direction, 1);
+        ctx.drawImage(image, sx * image.width, sy * image.height, width * image.width, height * image.height, 0, 0, w, h);
+        return icon;
+      });
+    });
+  }
+
+  function shoreSpriteView(sprites, mixAmount) {
+    if (!sprites || mixAmount === 0) return defaultSprite;
+    const blended = new WeakMap();
+    return prop => {
+      const variants = sprites[prop.spriteGroup];
+      if (!variants) return prop.sprite;
+      const detail = variants[(prop.spriteRoll * variants.length) | 0];
+      if (mixAmount === 1) return detail;
+      let sources = blended.get(detail);
+      if (!sources) blended.set(detail, sources = new WeakMap());
+      if (sources.has(prop.sprite)) return sources.get(prop.sprite);
+      const { width, height } = detail;
+      const image = surface(detail.ownerDocument, width, height);
+      const ctx = image.getContext('2d');
+      ctx.globalAlpha = 1 - mixAmount;
+      ctx.drawImage(prop.sprite, 0, 0, width, height);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = mixAmount;
+      ctx.drawImage(detail, 0, 0);
+      sources.set(prop.sprite, image);
+      return image;
+    };
   }
 
   function ellipse(ctx, x, y, rx, ry, color) {
@@ -293,10 +324,13 @@
 
   function projectUnderwater(camera, x, y, z = 0) {
     if (z >= 0 || camera.z <= 0) return project(camera, x, y, z);
+    return project(camera, x, y, z * refractionBend(camera, x, y));
+  }
+
+  function refractionBend(camera, x, y) {
     const distance = Math.hypot(x - camera.x, y - camera.y);
     const normal = camera.z / Math.hypot(distance, camera.z);
-    const bend = 0.75 * normal / Math.sqrt(0.4375 + 0.5625 * normal * normal);
-    return project(camera, x, y, z * bend);
+    return 0.75 * normal / Math.sqrt(0.4375 + 0.5625 * normal * normal);
   }
 
   function surfacePoint(camera, u, v) {
@@ -420,7 +454,7 @@
     return result;
   }
 
-  function bakeGround(world, materials, props) {
+  function* bakeGroundRows(world, materials, props) {
     const columns = Math.ceil(world.width / ATLAS_STEP);
     const rows = Math.ceil(world.height / ATLAS_STEP);
     const texels = new Uint8ClampedArray(columns * rows * 4);
@@ -500,8 +534,26 @@
         bedColors[bedIndex + 1] = (bedGreen ?? texels[index + 1]) * (bedLight?.[1] ?? 1);
         bedColors[bedIndex + 2] = (bedBlue ?? texels[index + 2]) * (bedLight?.[2] ?? 1);
       }
+      if (row % 6 === 5) yield;
     }
     return { columns, rows, texels, bedDepths, bedColors, climate, step: ATLAS_STEP, depthScale: WATER_DEPTH_SCALE };
+  }
+
+  function bakeGround(world, materials, props) {
+    const work = bakeGroundRows(world, materials, props);
+    let result = work.next();
+    while (!result.done) result = work.next();
+    return result.value;
+  }
+
+  function blendGroundTiles(before, after, amount, tiles) {
+    const texels = tiles?.texels ?? new Uint8ClampedArray(after.texels.length);
+    const bed = tiles?.bedColors ?? new Uint8ClampedArray(after.bedColors.length);
+    const fromSurface = before.texels, toSurface = after.texels;
+    const fromBed = before.bedColors, toBed = after.bedColors;
+    for (let index = 0; index < texels.length; index++) texels[index] = mix(fromSurface[index], toSurface[index], amount);
+    for (let index = 0; index < bed.length; index++) bed[index] = mix(fromBed[index], toBed[index], amount);
+    return { ...after, texels, bedColors: bed };
   }
 
   function samplePlane(atlas, raster, layer, camera, climate = atlas.climate) {
@@ -632,9 +684,9 @@
   }
 
   function underwaterTileLevels(atlas) {
-    const saved = underwaterTiles.get(atlas);
-    if (saved) return saved;
     const { columns, rows, bedDepths } = atlas;
+    const saved = underwaterTiles.get(bedDepths);
+    if (saved) return saved;
     const side = 1 << underwaterTileShift;
     const stride = Math.ceil(columns / side);
     const highest = new Float32Array(stride * Math.ceil(rows / side)).fill(-Infinity);
@@ -647,7 +699,7 @@
       }
     }
     const levels = { stride, highest };
-    underwaterTiles.set(atlas, levels);
+    underwaterTiles.set(bedDepths, levels);
     return levels;
   }
 
@@ -880,18 +932,33 @@
     }
   }
 
-  function underwaterOccluded(atlas, camera, x, y, z) {
+  function underwaterSightline(atlas, camera, x, y, z) {
     const { columns, rows, bedDepths } = atlas;
-    if (z >= 0 && (z - camera.z) / Math.hypot(x - camera.x, y - camera.y, z - camera.z) < 0.62) return true;
-    for (let step = 1; step <= 4; step++) {
-      const share = step * 0.19;
-      const tx = Math.floor(mix(camera.x, x, share) / ATLAS_STEP);
-      const ty = Math.floor(mix(camera.y, y, share) / ATLAS_STEP);
-      if (tx < 0 || ty < 0 || tx >= columns || ty >= rows) continue;
-      const bed = -bedDepths[ty * columns + tx] * WATER_DEPTH_SCALE / 256;
-      if (mix(camera.z, z, share) < bed - 0.4) return true;
+    let startX = camera.x, startY = camera.y, startZ = camera.z;
+    if (startZ > 0) {
+      if (z >= 0) return true;
+      const entry = startZ / (startZ - z * refractionBend(camera, x, y));
+      startX = mix(startX, x, entry);
+      startY = mix(startY, y, entry);
+      startZ = 0;
+    } else if (z >= 0) {
+      const rise = z - startZ;
+      if (!rise || rise / Math.hypot(x - startX, y - startY, rise) < Math.sqrt(0.4375)) return false;
+      const exit = -startZ / rise;
+      x = mix(startX, x, exit);
+      y = mix(startY, y, exit);
+      z = 0;
     }
-    return false;
+    const steps = Math.max(2, Math.ceil(Math.hypot(x - startX, y - startY) / (ATLAS_STEP * 0.22)));
+    for (let step = 1; step < steps; step++) {
+      const share = step / steps;
+      const tx = mix(startX, x, share) / ATLAS_STEP;
+      const ty = mix(startY, y, share) / ATLAS_STEP;
+      if (tx < 0 || ty < 0 || tx >= columns || ty >= rows) continue;
+      const bed = -lerpBedDepth(bedDepths, columns, rows, tx, ty) * WATER_DEPTH_SCALE / 256;
+      if (mix(startZ, z, share) < bed - 0.35) return false;
+    }
+    return true;
   }
 
   function sunPosition(camera, climate) {
@@ -985,8 +1052,14 @@
     }
   }
 
-  function drawDistantTerrain(ctx, camera, climate, image) {
-    if (!image) return drawHills(ctx, camera, climate);
+  function drawDistantTerrain(ctx, camera, climate, image, blend) {
+    if (!image || blend === 0) return drawHills(ctx, camera, climate);
+    if (blend < 1) {
+      ctx.save();
+      ctx.globalAlpha *= 1 - blend;
+      drawHills(ctx, camera, climate);
+      ctx.restore();
+    }
     const { focal, cx, cy, width, pitch, yaw } = camera;
     const [top, bottom, height, bearing] = climate.horizonStrip;
     const y = cy + focal * Math.tan(pitch) + focal * (climate.tides ? 0.008 : 0.034);
@@ -996,7 +1069,7 @@
     const shift = (camera.y - 350) * 0.00008;
     const panoramaX = (x) => (bearing + (yaw + Math.atan((x - cx) / focal) + shift) / TAU) * image.width;
     ctx.save();
-    ctx.globalAlpha = (climate.tides ? 0.7 : 0.92) * (1 - (climate.cloud ?? 0) * 0.31) * (climate.horizonGain ?? 1);
+    ctx.globalAlpha *= blend * (climate.tides ? 0.7 : 0.92) * (1 - (climate.cloud ?? 0) * 0.31) * (climate.horizonGain ?? 1);
     const segment = Math.max(24, Math.ceil(width / 38));
     for (let x = 0; x < width; x += segment) {
       const span = Math.min(segment, width - x);
@@ -1179,18 +1252,28 @@
     return { waves, leaves };
   }
 
-  function decorate(world, document, sprites) {
+  function proceduralSprites(document) {
+    if (!proceduralSpritesByDocument.has(document)) {
+      proceduralSpritesByDocument.set(document, {
+        trees: [0, 1, 2, 3, 4, 5].map(index => treeSprite(document, 79217 + index * 5167, index)),
+        grasses: [0, 1, 2].map(index => reedSprite(document, 7934 + index * 962, false)),
+        sedges: [0, 1, 2, 3].map(index => reedSprite(document, 33009 + index * 62, true)),
+        stones: [0, 1, 2, 3].map(index => stoneSprite(document, 73696 + index * 1538)),
+      });
+    }
+    return proceduralSpritesByDocument.get(document);
+  }
+
+  function decorate(world, document) {
     const climate = atmosphere(world);
     const field = world.info?.id || world.id || 'pond';
     const random = seeded(47752 + field.length * 571);
-    const trees = sprites ? [...sprites[0], ...sprites[1]] : [0, 1, 2, 3, 4, 5].map((index) => treeSprite(document, 79217 + index * 5167, index));
-    const grasses = [0, 1, 2].map((index) => reedSprite(document, 7934 + index * 962, false));
-    const sedges = sprites?.[2] ?? [0, 1, 2, 3].map((index) => reedSprite(document, 33009 + index * 62, true));
-    const stones = sprites?.[3] ?? [0, 1, 2, 3].map((index) => stoneSprite(document, 73696 + index * 1538));
+    const { trees, grasses, sedges, stones } = proceduralSprites(document);
     const props = [];
-    function add(x, y, w, h, kind, sprites, phase = 0) {
+    function add(x, y, w, h, kind, sprites, phase = 0, spriteGroup) {
       const ground = world.sample(x, y);
-      props.push({ x, y, z: elevation(world, x, y, ground), w, h, kind, sprite: sprites[(random() * sprites.length) | 0], phase,
+      const spriteRoll = random();
+      props.push({ x, y, z: elevation(world, x, y, ground), w, h, kind, sprite: sprites[(spriteRoll * sprites.length) | 0], phase, spriteGroup, spriteRoll,
         flow: ground.current ?? { x: 0, y: 0 }, windExposure: ground.wet ? ground.windExposure ?? 0.72 : 0.58 });
     }
 
@@ -1203,8 +1286,7 @@
       if ((climate.tides && x > world.width * 0.37) || (x > world.width * 0.83 && Math.abs(y - world.height * 0.42) < 72 && random() > 0.18)) continue;
       const size = 58 + random() ** 1.43 * 132;
       const conifer = random() < (field === 'creek' || field === 'lake' ? 0.68 : 0.29);
-      const species = sprites ? sprites[conifer ? 0 : 1] : trees;
-      add(x, y, size * ((conifer ? 0.61 : 0.81) + random() * 0.20), size, 'tree', species);
+      add(x, y, size * ((conifer ? 0.61 : 0.81) + random() * 0.20), size, 'tree', trees, 0, conifer ? 0 : 1);
     }
 
     for (let index = 0; index < 575; index++) {
@@ -1216,7 +1298,7 @@
       if (ground.wet && random() > 0.36) continue;
       if (nearGravel || random() < 0.34) {
         const size = 1.5 + random() ** 2.05 * (nearGravel ? 15 : 9);
-        add(x, y, size * 2.14, size * 0.68, 'stone', stones);
+        add(x, y, size * 2.14, size * 0.68, 'stone', stones, 0, 3);
       } else {
         const size = 4 + random() * (ground.wet ? 10 : 11);
         add(x, y, size * 0.94, size, 'grass', grasses, random() * TAU);
@@ -1237,7 +1319,7 @@
         const ground = world.sample(x, y);
         if (ground.terrain === 'deck') continue;
         const tuft = 4 + random() * 11;
-        if (ground.terrain === 'gravel' || ground.terrain === 'mud' || climate.tides) add(x, y, tuft * 1.7, tuft * 0.72, 'stone', stones);
+        if (ground.terrain === 'gravel' || ground.terrain === 'mud' || climate.tides) add(x, y, tuft * 1.7, tuft * 0.72, 'stone', stones, 0, 3);
         else add(x, y, tuft, tuft, 'grass', grasses, random() * TAU);
       }
     }
@@ -1249,7 +1331,7 @@
         const x = patch.x + Math.cos(direction) * radius;
         const y = patch.y + Math.sin(direction) * radius;
         const h = 10 + random() * 27;
-        add(x, y, h * (0.51 + random() * 0.37), h, 'reed', sedges, random() * TAU);
+        add(x, y, h * (0.51 + random() * 0.37), h, 'reed', sedges, random() * TAU, 2);
       }
     }
 
@@ -1336,7 +1418,7 @@
     return upper ? clamp(upper.x - top.x, -prop.w * 3.1, prop.w * 3.1) : 0;
   }
 
-  function drawReflections(ctx, camera, world, visible, time, climate = atmosphere(world)) {
+  function drawReflections(ctx, camera, world, visible, time, climate, spriteView) {
     ctx.save();
     if (!clipWater(ctx, world, camera)) {
       ctx.restore();
@@ -1351,8 +1433,8 @@
       if (width < 1.5 || size < 1.4) continue;
       const strips = size < 14 ? 1 : size < 50 || camera.z < 11 ? 2 : size < 130 ? 3 : 5;
       const bend = prop.kind === 'reed' ? plantBend(prop, top, camera, time, climate) : 0;
-      const flipped = mirroredSprite(weatherSprites(prop.sprite, climate));
-      const sourceHeight = prop.sprite.height / strips;
+      const flipped = mirroredSprite(weatherSprites(spriteView(prop), climate));
+      const sourceHeight = flipped.height / strips;
       for (let band = 0; band < strips; band++) {
         const row = band / strips;
         const ruffle = (climate.wind ?? 0) * prop.windExposure;
@@ -1587,9 +1669,7 @@
     if (z >= 0) return 1;
     let startX = camera.x, startY = camera.y, startZ = camera.z;
     if (startZ > 0) {
-      const incidence = startZ / Math.hypot(fish.x - startX, fish.y - startY, startZ);
-      const bend = .75 * incidence / Math.sqrt(.4375 + .5625 * incidence * incidence);
-      const entry = startZ / (startZ - z * bend);
+      const entry = startZ / (startZ - z * refractionBend(camera, fish.x, fish.y));
       startX = mix(startX, fish.x, entry);
       startY = mix(startY, fish.y, entry);
       startZ = 0;
@@ -2004,11 +2084,14 @@
     }
   }
 
-  function drawSubmergedPlants(ctx, plants, camera, time) {
+  function submergedBlades(plants, { camera, project, time, clarity }) {
+    const visible = [];
     for (const plant of plants) {
-      const base = projectUnderwater(camera, plant.x, plant.y, plant.groundZ);
-      if (!base || base.depth > 185 || base.x < -12 || base.x > camera.width + 12 || base.y > camera.height + 18) continue;
-      ctx.globalAlpha = 0.64 * clamp(1 - base.depth / 216, 0.24, 1);
+      const base = project(plant.x, plant.y, plant.groundZ);
+      if (!base || base.depth > 185 || base.x < -40 || base.x > camera.width + 40 || base.y > camera.height + 48) continue;
+      const distance = Math.hypot(plant.x - camera.x, plant.y - camera.y);
+      const incidence = camera.z / Math.max(.01, Math.hypot(distance, camera.z));
+      const waterNormal = Math.sqrt(.4375 + .5625 * incidence ** 2);
       for (const [index, blade] of plant.blades.entries()) {
         const sway = Math.sin(time * 1.65 - plant.x * 0.049 - plant.y * 0.061 + blade.phase * 0.39);
         const spreadX = Math.cos(blade.angle);
@@ -2017,20 +2100,29 @@
         const y = plant.y + spreadY * blade.offset;
         const dx = spreadX * blade.height * 0.35 + plant.flow.x * (0.67 + 0.3 * sway) + sway * 1.25;
         const dy = spreadY * blade.height * 0.35 + plant.flow.y * (0.67 + 0.3 * sway);
-        const root = projectUnderwater(camera, x, y, plant.groundZ);
-        const elbow = projectUnderwater(camera, x + dx * 0.21, y + dy * 0.21, plant.groundZ + blade.height * 0.64);
-        const tip = projectUnderwater(camera, x + dx, y + dy, plant.groundZ + blade.height);
+        const root = project(x, y, plant.groundZ);
+        const elbowZ = plant.groundZ + blade.height * 0.64;
+        const elbow = project(x + dx * 0.21, y + dy * 0.21, elbowZ);
+        const tip = project(x + dx, y + dy, plant.groundZ + blade.height);
         if (!root || !elbow || !tip || Math.hypot(tip.x - root.x, tip.y - root.y) < 1.4) continue;
-        const width = clamp(camera.focal / root.depth * 0.27, 0.30, 2.4);
-        ctx.beginPath();
-        ctx.moveTo(root.x - width * 0.28, root.y);
-        ctx.quadraticCurveTo(elbow.x - width, elbow.y, tip.x, tip.y);
-        ctx.quadraticCurveTo(elbow.x + width, elbow.y, root.x + width * 0.28, root.y);
-        ctx.fillStyle = ['#285b41', '#547a3c', '#344d28'][index % 3];
-        ctx.fill();
+        const waterTravel = camera.z > 0 ? -elbowZ / waterNormal : Math.hypot(distance, elbowZ - camera.z);
+        const opacity = .94 * Math.exp(-waterTravel / WATER_DEPTH_SCALE * (1.1 - .58 * clarity))
+          * clamp(1 - base.depth / 250, 0.22, 1);
+        visible.push({ root, elbow, tip, opacity, shade: index % 3 });
       }
     }
-    ctx.globalAlpha = 1;
+    return visible.sort((a, b) => b.elbow.depth - a.elbow.depth);
+  }
+
+  function drawSubmergedBlade(ctx, { root, elbow, tip, opacity, shade }, camera) {
+    const width = clamp(camera.focal / root.depth * 0.31, 0.35, 2.8);
+    ctx.globalAlpha = opacity;
+    ctx.beginPath();
+    ctx.moveTo(root.x - width * 0.28, root.y);
+    ctx.quadraticCurveTo(elbow.x - width, elbow.y, tip.x, tip.y);
+    ctx.quadraticCurveTo(elbow.x + width, elbow.y, root.x + width * 0.28, root.y);
+    ctx.fillStyle = ['#285b41', '#547a3c', '#344d28'][shade];
+    ctx.fill();
   }
 
   function drawCaustics(ctx, ripples, camera, time, climate) {
@@ -2611,7 +2703,7 @@
     return points;
   }
 
-  function shadeRock(ctx, points, pattern) {
+  function shadeRock(ctx, points, pattern, strength) {
     const [origin, second, third] = points;
     const u1 = second.u - origin.u, v1 = second.v - origin.v;
     const u2 = third.u - origin.u, v2 = third.v - origin.v;
@@ -2623,7 +2715,7 @@
     const a = (x1 * v2 - x2 * v1) / determinant, c = (u1 * x2 - u2 * x1) / determinant;
     const b = (y1 * v2 - y2 * v1) / determinant, d = (u1 * y2 - u2 * y1) / determinant;
     pattern.setTransform({ a, b, c, d, e: origin.x - a * origin.u - c * origin.v, f: origin.y - b * origin.u - d * origin.v });
-    ctx.globalAlpha *= 0.61;
+    ctx.globalAlpha *= 0.61 * strength;
     ctx.fillStyle = pattern;
     ctx.fill();
   }
@@ -2676,7 +2768,7 @@
     return contents;
   }
 
-  function drawProps(ctx, contents, camera, time, stonePattern, climate = dawn) {
+  function drawProps(ctx, contents, camera, time, stonePattern, climate, spriteView, groundMix) {
     const transform = ctx.getTransform();
     for (const item of contents) {
       if (item.face) {
@@ -2686,7 +2778,7 @@
         ctx.globalAlpha = item.face.opacity * (1 - clamp((item.base.depth - 260) / 2100, 0, 0.37));
         ctx.fillStyle = lightPaint(item.face.color, climate.solidLight);
         ctx.fill();
-        if (item.textured) shadeRock(ctx, item.points, stonePattern);
+        if (item.textured && groundMix > 0) shadeRock(ctx, item.points, stonePattern, groundMix);
         ctx.globalAlpha = 1;
         continue;
       }
@@ -2700,7 +2792,7 @@
       if (prop.kind === 'reed') ellipse(ctx, base.x, base.y - 0.3, width * 0.52, height * 0.047, '#3b553b6e');
       ctx.globalAlpha = 1 - clamp((base.depth - 330) / 2200, 0, 0.45);
       if (sway) ctx.transform(1, 0, -sway / height, 1, sway * base.y / height, 0);
-      ctx.drawImage(weatherSprites(prop.sprite, climate), base.x - width / 2, top.y, width, height);
+      ctx.drawImage(weatherSprites(spriteView(prop), climate), base.x - width / 2, top.y, width, height);
       if (sway) ctx.setTransform(transform);
       ctx.globalAlpha = 1;
     }
@@ -2721,22 +2813,10 @@
     return player.waterMode === 'swim' || player.waterMode === 'dive' || player.waterMode === 'sinking';
   }
 
-  function drawUnderwaterFish(ctx, population, view) {
-    if (!population?.length || !globalThis.FishingFishMesh) return;
-    const local = [];
-    for (const fish of population) {
-      if (fish.status === 'hooked' || !Number.isFinite(fish.depth)) continue;
-      const z = -fish.depth * WATER_DEPTH_SCALE;
-      const point = view.project(fish.x, fish.y, z);
-      if (!point || point.depth > 155 || point.x < -36 || point.x > view.width + 36 || point.y < -38 || point.y > view.height + 38) continue;
-      const sample = view.world.sample(fish.x, fish.y);
-      if (fish.depth > sample.depth || !sample.wet || view.occluded(fish.x, fish.y, z)) continue;
-      local.push({ fish, z, point });
-    }
-    local.sort((a, b) => b.point.depth - a.point.depth);
-    for (const { fish, z, point } of local.slice(-12)) {
-      globalThis.FishingFishMesh.draw(ctx, fish, view, { z, center: point, clarity: view.clarity, transmission: view.transmission });
-    }
+  function swimmingFightFish(state) {
+    const { fish } = state;
+    return state.phase === 'fight' && fish
+      && !fish.hanging && (fish.air ?? 0) <= .12 && !state.netMotion?.capture && !state.netFinish?.capture ? fish : null;
   }
 
   class Renderer {
@@ -2748,23 +2828,31 @@
       this.daypart = world.daypart;
       this.climate = conditionAtmosphere(world);
       this.scenery = decorate(world, canvas.ownerDocument);
-      this.atlas = bakeGround(world, undefined, this.scenery.props);
+      this.baseGround = bakeGround(world, undefined, this.scenery.props);
+      this.atlas = this.baseGround;
+      this.atlasMix = 0;
+      this.artMix = { horizon: 0, sprites: 0, ground: 0 };
+      this.artStarts = {};
+      this.spriteView = defaultSprite;
       const { faces, obstacles } = meshOf(world);
       this.mesh = faces;
       world.obstacles3D = obstacles;
-      this.artReady = naturalAssets(canvas.ownerDocument).then(({ materials, sprites, horizon }) => {
-        this.readySprites = sprites;
-        this.materials = materials;
-        if (sprites) this.scenery = decorate(world, canvas.ownerDocument, sprites);
-        if (materials) {
-          this.stonePattern = rockPattern(canvas.ownerDocument, this.context, materials);
-        }
-        if (materials || (sprites && this.climate.shadow)) {
-          this.atlas = bakeGround(world, materials, this.scenery.props);
-          this.planeCamera = null;
-        }
-        this.horizon = horizon;
-      });
+      const assets = naturalAssets(canvas.ownerDocument);
+      this.artReady = Promise.all([
+        assets.horizon.then(horizon => {
+          if (!horizon) return;
+          this.horizon = horizon;
+          this.startShoreFade('horizon');
+        }),
+        assets.sprites.then(sprites => {
+          if (!sprites) return;
+          this.readySprites = sprites;
+          this.startShoreFade('sprites');
+        }),
+        assets.ground.then(materials => {
+          if (materials) this.materials = materials;
+        }),
+      ]);
       this.plane = surface(canvas.ownerDocument, 1, 1);
       this.planeContext = this.plane.getContext('2d');
       this.terrainPlaneGL = globalThis.FishingTerrainPlaneGL?.get(canvas.ownerDocument);
@@ -2793,14 +2881,60 @@
       this.surfacedAt = -Infinity;
     }
 
+    startShoreFade(kind) {
+      this.artStarts[kind] = this.hasRendered ? null : -Infinity;
+    }
+
+    updateShoreArt(time, reducedMotion) {
+      if (this.materials && !this.detailedGround) {
+        this.groundWork ??= bakeGroundRows(this.world, this.materials, this.scenery.props);
+        // Spread the late material bake across frames while the original atlas is still on screen.
+        const budgetEnd = performance.now() + 3;
+        let result = this.groundWork.next();
+        while (!result.done && (!this.hasRendered || performance.now() < budgetEnd)) result = this.groundWork.next();
+        if (result.done) {
+          this.detailedGround = result.value;
+          this.groundWork = null;
+          this.stonePattern = rockPattern(this.canvas.ownerDocument, this.context, this.materials);
+          this.startShoreFade('ground');
+        }
+      }
+      for (const kind of Object.keys(this.artStarts)) {
+        if (this.artMix[kind] === 1) continue;
+        const start = this.artStarts[kind] ??= time;
+        const progress = reducedMotion ? 1 : clamp((time - start) / shoreFadeSeconds, 0, 1);
+        const eased = progress * progress * (3 - 2 * progress);
+        const amount = kind === 'horizon' ? eased : Math.round(eased * shoreFadeSteps) / shoreFadeSteps;
+        if (amount <= this.artMix[kind]) continue;
+        this.artMix[kind] = amount;
+        if (kind === 'sprites') this.spriteView = shoreSpriteView(this.readySprites, amount);
+      }
+      const ground = this.artMix.ground;
+      if (this.atlasMix !== ground) {
+        this.atlas = ground === 0 ? this.baseGround : ground === 1 ? this.detailedGround
+          : blendGroundTiles(this.baseGround, this.detailedGround, ground, this.groundBlend);
+        this.groundBlend = ground > 0 && ground < 1 ? this.atlas : null;
+        if (ground === 1) this.baseGround = null;
+        this.atlasMix = ground;
+        this.planeCamera = null;
+        this.belowFrame = null;
+      }
+      this.hasRendered = true;
+    }
+
     refreshCondition() {
       const dayChanged = this.daypart !== this.world.daypart;
       if (this.condition === this.world.condition && !dayChanged) return;
       this.condition = this.world.condition;
       this.daypart = this.world.daypart;
       this.climate = conditionAtmosphere(this.world);
-      this.scenery = decorate(this.world, this.canvas.ownerDocument, this.readySprites);
-      if (dayChanged || this.climate.shadow) this.atlas = bakeGround(this.world, this.materials, this.scenery.props);
+      this.scenery = decorate(this.world, this.canvas.ownerDocument);
+      if (dayChanged || this.climate.shadow) {
+        this.groundWork = null;
+        this.baseGround = this.artMix.ground === 1 ? null : bakeGround(this.world, undefined, this.scenery.props);
+        if (this.detailedGround) this.detailedGround = bakeGround(this.world, this.materials, this.scenery.props);
+        this.atlasMix = -1;
+      }
       if (dayChanged) {
         const { faces, obstacles } = meshOf(this.world);
         this.mesh = faces;
@@ -2854,35 +2988,39 @@
 
     paintReflections(geometry, camera, time) {
       if (!geometry.waterSpansView) {
-        drawReflections(this.context, camera, this.world, geometry.visible, time, this.climate);
+        drawReflections(this.context, camera, this.world, geometry.visible, time, this.climate, this.spriteView);
         return;
       }
       const layer = this.reflectionLayer;
       const tick = Math.floor(time * 24);
-      if (layer.projection !== geometry || layer.tick !== tick) {
+      if (layer.projection !== geometry || layer.tick !== tick || layer.spriteView !== this.spriteView) {
         const ctx = beginLayer(layer, camera.width, camera.height, Math.min(0.72, 890 / camera.width));
-        drawReflections(ctx, camera, this.world, geometry.visible, time, this.climate);
+        drawReflections(ctx, camera, this.world, geometry.visible, time, this.climate, this.spriteView);
         layer.projection = geometry;
         layer.tick = tick;
+        layer.spriteView = this.spriteView;
       }
       this.context.drawImage(layer.canvas, 0, 0, camera.width, camera.height);
     }
 
     paintScenery(geometry, camera, time) {
+      const ground = this.artMix.ground;
       if (!geometry.waterSpansView) {
-        drawProps(this.context, geometry.contents, camera, time, this.stonePattern, this.climate);
+        drawProps(this.context, geometry.contents, camera, time, this.stonePattern, this.climate, this.spriteView, ground);
         return;
       }
       const layer = this.distantLayer;
       const tick = Math.floor(time * 18);
-      if (layer.projection !== geometry || layer.tick !== tick) {
+      if (layer.projection !== geometry || layer.tick !== tick || layer.spriteView !== this.spriteView || layer.ground !== ground) {
         const ctx = beginLayer(layer, camera.width, camera.height, Math.min(0.74, 920 / camera.width));
-        drawProps(ctx, geometry.distant, camera, time, this.stonePattern, this.climate);
+        drawProps(ctx, geometry.distant, camera, time, this.stonePattern, this.climate, this.spriteView, ground);
         layer.projection = geometry;
         layer.tick = tick;
+        layer.spriteView = this.spriteView;
+        layer.ground = ground;
       }
       this.context.drawImage(layer.canvas, 0, 0, camera.width, camera.height);
-      drawProps(this.context, geometry.near, camera, time, this.stonePattern, this.climate);
+      drawProps(this.context, geometry.near, camera, time, this.stonePattern, this.climate, this.spriteView, ground);
     }
 
     resize(width, height, atWaterline, touch) {
@@ -2984,15 +3122,40 @@
       this.context.drawImage(source, 0, 0, camera.width, camera.height);
     }
 
-    renderBelow(state, options, view) {
+    seeThroughWater(camera, x, y, z) {
+      return underwaterSightline(this.atlas, camera, x, y, z);
+    }
+
+    drawWaterLife(population, activeFish, view) {
+      const { context: ctx } = this;
+      const blades = submergedBlades(this.scenery.submerged, view);
+      let index = 0;
+      const paintBefore = depth => {
+        const alpha = ctx.globalAlpha;
+        while (index < blades.length && blades[index].elbow.depth >= depth) {
+          drawSubmergedBlade(ctx, blades[index++], view.camera);
+        }
+        ctx.globalAlpha = alpha;
+      };
+      globalThis.FishingFishMesh?.drawSchool?.(ctx, population, view, {
+        activeFish, paintBefore, clarity: view.clarity, surfaceScale: WATER_DEPTH_SCALE,
+        plane: { z: 0, wet: true }, transmission: view.transmission,
+        groundDepth: (x, y) => {
+          const sample = view.world.sample(x, y);
+          return sample.wet ? sample.depth : 0;
+        },
+      });
+      paintBefore(-Infinity);
+    }
+
+    renderBelow(state, options, view, activeFish) {
       const { context: ctx } = this;
       const { camera, width, height, time, world, reducedMotion } = view;
       this.paintUnderwaterPlane(camera, time);
       drawCaustics(ctx, this.scenery.ripples, camera, time, this.climate);
-      drawSubmergedPlants(ctx, this.scenery.submerged, camera, time);
       drawSuspendedSilt(ctx, view.silt, view);
       if (!options.survey) globalThis.FishingFirstPersonTackle?.drawBaitCloud?.(ctx, state, view);
-      drawUnderwaterFish(ctx, options.population, view);
+      this.drawWaterLife(options.population, activeFish, view);
       if (!options.survey) {
         if (state.phase !== 'fight') globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, view);
         globalThis.FishingFirstPersonTackle?.draw(ctx, state, view);
@@ -3021,6 +3184,7 @@
       const height = Math.max(1, rect.height || world.height);
       const { aim, preview, reducedMotion, looking, rodControl, showGuide } = options;
       const time = options.time ?? 0;
+      this.updateShoreArt(time, reducedMotion);
       const motion = reducedMotion ? 0 : time;
       const player = state.player;
       const target = world.suggestedCast[state.scenario] ?? world.suggestedCast.shore;
@@ -3063,39 +3227,39 @@
       this.camera = camera;
       this.resize(width, height, afloat, options.touch);
       const submerged = camera.z < -0.03 && Boolean(player.waterMode);
+      const activeFish = !options.survey && swimmingFightFish(state);
       const silt = suspendedSilt(world, state, reducedMotion);
       const transmission = silt.length ? (fish, z) => siltTransmission(silt, camera, fish, z) : undefined;
+      const occluded = (x, y, z) => !this.seeThroughWater(camera, x, y, z);
       const view = {
         project: (x, y, z) => afloat && !submerged ? projectUnderwater(camera, x, y, z) : project(camera, x, y, z),
         projectHeld: (x, y, z) => project(camera, x, y, z),
-        occluded: (x, y, z) => submerged && underwaterOccluded(this.atlas, camera, x, y, z),
+        occluded: submerged ? occluded : undefined,
         camera, width, height, time: submerged ? motion : time, reducedMotion,
         aim, preview, looking, rodControl, showGuide, gait, tracking: options.tracking, lookSwing: options.lookSwing,
         swimStroke: this.swimStroke, swimEffort: this.swimEffort, tackleVisual: this.tackleVisual,
-        world, afloat: afloat || submerged, submerged, clarity: this.climate.clarity, silt, transmission,
+        world, afloat: afloat || submerged, submerged, sceneOwnsFightFish: Boolean(activeFish),
+        clarity: this.climate.clarity, silt, transmission,
       };
       if (submerged) {
-        this.renderBelow(state, options, view);
+        this.renderBelow(state, options, view, activeFish);
         return;
       }
       drawSky(ctx, camera, motion, this.climate);
-      drawDistantTerrain(ctx, camera, this.climate, this.horizon);
+      drawDistantTerrain(ctx, camera, this.climate, this.horizon, this.artMix.horizon);
       this.paintGroundPlane(camera);
       const geometry = this.geometryFor(camera);
       ctx.save();
       if (clipWater(ctx, world, camera)) {
         const underwaterView = {
           world, camera, project: (x, y, z) => projectUnderwater(camera, x, y, z), time: motion, width, height, reducedMotion,
-          clarity: this.climate.clarity, surfaceView: view,
+          clarity: this.climate.clarity, surfaceView: view, occluded, transmission,
         };
         drawCaustics(ctx, this.scenery.ripples, camera, motion, this.climate);
-        drawSubmergedPlants(ctx, this.scenery.submerged, camera, motion);
         drawSuspendedSilt(ctx, silt, underwaterView);
         if (!options.survey) globalThis.FishingFirstPersonTackle?.drawBaitCloud?.(ctx, state, underwaterView);
         if (!options.survey) globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, underwaterView);
-        globalThis.FishingFishMesh?.drawSchool?.(ctx, options.population, underwaterView, {
-          clarity: this.climate.clarity, surfaceScale: WATER_DEPTH_SCALE, groundDepth: (x, y) => world.sample(x, y).depth, transmission,
-        });
+        this.drawWaterLife(options.population, activeFish, underwaterView);
       }
       ctx.restore();
       this.paintReflections(geometry, camera, motion);

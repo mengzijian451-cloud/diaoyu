@@ -606,26 +606,38 @@
   }
 
   function drawSchool(context, population, view, options = {}) {
-    if (!population?.length) return 0;
+    const activeFish = options.activeFish;
+    if (!population?.length && !activeFish) return 0;
     const clarity = options.clarity ?? .78;
     const scale = options.surfaceScale ?? DEPTH_SCALE;
-    const visible = [];
-    for (const fish of population) {
-      if (!fish || fish.status === 'hooked' || fish.id != null && fish.id === options.excludeId
-        || !Number.isFinite(fish.depth) || !view.submerged && fish.depth > 1.35 + clarity * .85) continue;
+    function prepare(fish) {
+      if (fish.id != null && fish.id === options.excludeId || !Number.isFinite(fish.depth)
+        || !view.submerged && fish.depth > 1.35 + clarity * .85) return;
       const z = -fish.depth * scale;
       const center = view.project(fish.x, fish.y, z);
       const alpha = visibility(fish, view, options, center, fish.depth, z);
-      if (alpha < .10) continue;
+      if (alpha < .10 || view.occluded?.(fish.x, fish.y, z)) return;
       const bottom = options.groundDepth?.(fish.x, fish.y);
-      if (Number.isFinite(bottom) && (bottom <= .07 || fish.depth > bottom)) continue;
-      visible.push({ fish, center, z, alpha, bottom });
+      if (Number.isFinite(bottom) && (bottom <= .07 || fish.depth > bottom)) return;
+      return { fish, center, z, alpha, bottom };
     }
+    const visible = [];
+    for (const fish of population ?? []) {
+      if (!fish || fish.status === 'hooked' || fish === activeFish || fish.id != null && fish.id === activeFish?.id) continue;
+      const entry = prepare(fish);
+      if (entry) visible.push(entry);
+    }
+    const active = activeFish && prepare(activeFish);
     visible.sort((a, b) => b.center.depth - a.center.depth);
-    const closest = visible.slice(-12);
+    const closest = visible.slice(active ? -11 : -12);
+    if (active) {
+      const before = closest.findIndex(entry => entry.center.depth < active.center.depth);
+      closest.splice(before < 0 ? closest.length : before, 0, active);
+    }
     for (const { fish, bottom, alpha } of closest) bedShadow(context, fish, view, bottom, scale, alpha);
     let drawn = 0;
     for (const { fish, center, z, alpha } of closest) {
+      options.paintBefore?.(center.depth);
       if (draw(context, fish, view, { ...options, center, z, alpha })) drawn += 1;
     }
     return drawn;
