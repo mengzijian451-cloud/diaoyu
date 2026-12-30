@@ -104,6 +104,34 @@ test('自然抛投用真实触水坐标发出一次落水声，之后的走漂�
   assert.ok(Math.abs(played[0].gain - 1.07) < 1e-9);
 });
 
+test('自然抄网在举柄、碰水和鱼入袋时各响一次', () => {
+  const audio = new SpatialAudio();
+  const played = [];
+  const world = {};
+  Object.assign(audio, { active: true, world, mixIn: 10, context: { state: 'running' }, line: {},
+    oneShot(name, point) { played.push({ name, point }); } });
+  const player = { x: 420, y: 380 };
+  const state = { player, elapsed: 4, phase: 'fight', line: {}, events: [{ type: 'net', scoop: true }],
+    netMotion: { kind: 'water', stage: 'reach' }, surfaceImpacts: [] };
+  audio.update(state, world, 0, .016);
+  assert.deepEqual(played, [{ name: 'handle', point: player }]);
+  const contact = { id: 1, kind: 'net-entry', x: 457, y: 380, at: 4.19, intensity: .33 };
+  state.surfaceImpacts.push(contact);
+  state.elapsed = 4.20;
+  audio.update(state, world, 0, .016);
+  const mesh = { x: 475, y: 382, z: -4 };
+  state.events.push({ type: 'net-secured', point: mesh });
+  state.elapsed = 4.50;
+  audio.update(state, world, 0, .016);
+  state.netMotion = null;
+  state.netFinish = { kind: 'water', capture: mesh };
+  state.phase = 'caught';
+  state.events.push({ type: 'caught' });
+  state.elapsed = 4.68;
+  audio.update(state, world, 0, .016);
+  assert.deepEqual(played, [{ name: 'handle', point: player }, { name: 'netDip', point: contact }, { name: 'netCatch', point: mesh }]);
+});
+
 test('试啄、抬漂和下顿在各自触水位置发声，提早起竿只响竿柄', () => {
   const audio = new SpatialAudio();
   const played = [];

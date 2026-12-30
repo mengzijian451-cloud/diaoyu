@@ -11,6 +11,7 @@
   function focusPoint(state) {
     if (state.phase === 'waiting' || state.phase === 'bite') return state.bobber;
     if (state.phase !== 'fight' || !state.fish) return null;
+    if (state.netMotion?.capture) return { ...state.netMotion, z: state.netMotion.z - 3.4 };
     if (state.fish.hanging) {
       const { fish, netMotion } = state;
       const height = fish.air ?? 0;

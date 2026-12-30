@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-for (const file of ['world', 'waters', 'tackle', 'angler', 'ecology', 'line-contact', 'cast-flight', 'hook-set', 'simulation', 'pond-demo']) {
+for (const file of ['world', 'waters', 'tackle', 'angler', 'ecology', 'line-contact', 'cast-flight', 'hook-set', 'net-sweep', 'simulation', 'pond-demo']) {
   require(`../${file}.js`);
 }
 
@@ -210,11 +210,18 @@ test('持续卷线把自然小鱼提离水面，伸网时必须等网口实际�
   assert.ok(sim.net());
   assert.equal(state.netMotion.kind, 'air');
   assert.equal(state.phase, 'fight');
-  for (let frame = 0; frame < 12; frame++) sim.step({}, dt);
+  assert.equal(sim.feedLine(5), false, 'the left hand is holding the net');
+  for (let frame = 0; frame < 12; frame++) {
+    sim.step({ reel: -1 }, dt);
+    assert.notEqual(state.line.reelMode, 'retrieve');
+  }
   assert.equal(state.phase, 'fight');
   assert.ok(state.netMotion.progress < 1);
   advance(sim, 'caught', 1);
   assert.equal(state.netFinish.kind, 'air');
+  assert.equal(state.netFinish.capture.fishId, state.fish.id);
+  assert.ok(state.netFinish.capture.z > 0);
+  assert.ok(state.netFinish.endedAt - state.netFinish.capture.at >= .16);
   assert.ok(Math.abs(state.netFinish.z - state.fish.air) < 6);
   assert.equal(state.line.reelMode, 'idle');
 });

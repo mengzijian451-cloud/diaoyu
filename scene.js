@@ -871,7 +871,7 @@
       }
       for (const impact of state.surfaceImpacts ?? []) {
         const age = state.elapsed - impact.at;
-        if (impact.kind !== 'cast-entry' || age < 0 || age > .76) continue;
+        if (!['cast-entry', 'net-entry'].includes(impact.kind) || age < 0 || age > .76) continue;
         const spread = reducedMotion ? .24 : age;
         drawRipple(context, impact.x, impact.y, 2 + spread * 13, (1 - age / .76) * (.3 + impact.intensity));
       }

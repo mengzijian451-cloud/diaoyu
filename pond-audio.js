@@ -73,6 +73,8 @@
     fishBreak: { seconds: 0.27, high: 3500, low: 630, grains: 7, tail: 2.2, drops: [770, 3, 0.12], level: 0.40 },
     fishDrop: { seconds: 0.50, high: 2480, low: 210, grains: 10, tail: 1.45, drops: [340, 5, 0.18], level: 0.54 },
     handle: { seconds: 0.16, high: 1360, low: 380, grains: 6, level: 0.18 },
+    netDip: { seconds: .33, high: 3480, low: 380, grains: 8, tail: 1.7, drops: [650, 3, .09], level: .30 },
+    netCatch: { seconds: .24, high: 1770, low: 210, grains: 6, tail: 2.1, level: .28 },
     breath: { seconds: 0.55, high: 1600, low: 280, attack: 0.17, tail: 1.5, level: 0.33 },
     bankBird: { seconds: .60, high: 4700, low: 1150, call: 'bird', level: .17 },
     reedInsects: { seconds: .98, high: 5500, low: 2400, call: 'insects', level: .145 },
@@ -153,13 +155,13 @@
 
   const eventVoices = {
     'cast-blocked': ['scrape', 'self'], cast: ['land', 'float'], tap: ['nibble', 'float'], bite: ['take', 'float'],
-    hook: ['handle', 'self'], slip: ['mud', 'self'],
+    hook: ['handle', 'self'], slip: ['mud', 'self'], 'net-secured': ['netCatch', 'fish'],
     net: ['land', 'fish'], caught: ['splash', 'fish'], 'net-miss': ['wade', 'self'], 'rod-drop': ['splash', 'rod'],
     'rod-pickup': ['wade', 'self'], fallen: ['bubble', 'self'], 'early-strike': ['take', 'float'],
   };
 
   const impactVoices = {
-    wade: 'wade', 'swim-entry': 'splash', 'fish-exit': 'fishBreak', 'fish-entry': 'fishDrop',
+    wade: 'wade', 'swim-entry': 'splash', 'fish-exit': 'fishBreak', 'fish-entry': 'fishDrop', 'net-entry': 'netDip',
   };
   const contactVoices = { rock: 'rockRub', log: 'woodRub', reed: 'reedRub' };
 
@@ -393,6 +395,11 @@
       }
       for (const event of newEvents) {
         const net = state.netMotion ?? state.netFinish;
+        if (event.type === 'caught' && net?.capture) continue;
+        if (event.type === 'net' && event.scoop) {
+          this.oneShot('handle', player, player, yaw, .62);
+          continue;
+        }
         const inAirNet = net?.kind === 'air' && ['net', 'net-miss', 'caught'].includes(event.type);
         const sound = inAirNet ? ['handle', 'fish']
           : eventVoices[event.type] ?? (event.type === 'lost' && line.failurePart ? ['snap', 'self'] : null);

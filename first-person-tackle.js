@@ -367,6 +367,20 @@
   }
 
   function liftedPresentation(fish, state, view, net) {
+    if (fish && net?.natural && net.capture) {
+      const { capture, captureBlend: settle } = net;
+      const start = { ...fish, ...capture };
+      const posture = capture.hanging ? globalThis.FishingFishMesh?.hangingPose?.(start, view) ?? { pitch: 1.42, roll: 0 }
+        : { pitch: capture.air > .2 ? Math.min(.5, capture.air / 19) : start.swim?.pitch ?? 0, roll: 0 };
+      const center = pointBetween(start, { ...net, z: net.z - net.drop * .64 }, settle);
+      const acrossHoop = net.yaw + Math.PI * .44;
+      const turn = Math.atan2(Math.sin(acrossHoop - start.angle), Math.cos(acrossHoop - start.angle));
+      const nearestSide = turn - (Math.abs(turn) > Math.PI / 2 ? Math.sign(turn) * Math.PI : 0);
+      const placed = { ...fish, ...center, angle: start.angle + nearestSide * settle, depth: Math.max(0, -center.z / 23),
+        air: Math.max(0, center.z), hanging: capture.hanging && settle < 1 };
+      return { fish: placed, z: center.z, contained: true,
+        posture: { pitch: mix(posture.pitch, -.10, settle), roll: mix(posture.roll, .56, settle) } };
+    }
     const caught = state.phase === 'caught' && net?.kind === 'air';
     if (!fish || (!fish.hanging && !caught)) return null;
     const posture = globalThis.FishingFishMesh?.hangingPose?.(fish, view) ?? { pitch: 1.42, roll: 0 };
@@ -563,15 +577,25 @@
 
   function drawSubsurfaceLine(context, state, view) {
     if (!state.rod?.tip) return;
+    const net = view.afloat ? null : netFrame(state, view);
+    state = netRodPose(state, net);
     const bobber = ['waiting', 'bite'].includes(state.phase) ? state.bobber : null;
     const fish = state.phase === 'fight' && !state.fish?.hanging ? state.fish : null;
     const hanging = state.phase === 'fight' && state.mode === 'pond' && !state.comparison && state.fish?.hanging ? state.fish : null;
     const tip = visibleTip(state, view);
     const castRig = state.castMotion?.flight ? naturalCastRig(state, view, tip) : null;
-    const lifted = hanging ? liftedPresentation(hanging, state, view, view.afloat ? null : netFrame(state)) : null;
-    const fightingRig = naturalFightingRig(state, view, tip, fish ?? hanging, lifted);
+    const captured = net?.natural && net.capture ? state.fish : null;
+    const lifted = liftedPresentation(captured ?? hanging, state, view, net);
+    const fightingRig = naturalFightingRig(state, view, tip, captured ?? fish ?? hanging, lifted);
     const cable = castRig ? naturalCastCable(tip, castRig, view)
-      : fightingRig?.cable ?? fishingLine(state, view, tip, null, bobber, fish, null);
+      : fightingRig?.cable ?? fishingLine(state, view, tip, null, bobber, captured ?? fish, captured ? lifted : null);
+    if (net?.natural) {
+      const surfaceView = view.surfaceView ?? view;
+      const pose = referencePose(state, surfaceView, net, visibleTip(state, surfaceView));
+      drawNetHandle(context, view, net, pose, true);
+      drawNetBag(context, view, net, true, lifted?.contained && lifted.z < 0
+        ? () => drawContainedFish(context, view, lifted) : null);
+    }
     const hook = cable.at(-1);
     const float = castRig?.float ?? bobber ?? fightingRig?.float;
     if (float && (float.z ?? 0) < 3) drawFloatStem(context, float, view, true, state.mode === 'pond' && !state.comparison);
@@ -1013,7 +1037,9 @@
     const braceGrip = reel?.retrieving && !view.afloat ? reelScreenPoint(grip, rail, size, crankPoint(reel))
       : pointBetween(leftIdle, nearRod, supportAmount);
 
-    const readyNet = { x: width * 0.29 + 18 * size * (net?.extension ?? 0), y: height * 0.88 - 31 * size * (net?.extension ?? 0), z: 0 };
+    const netBearing = net?.natural ? Math.sin(net.yaw - view.camera.yaw) : 0;
+    const readyNet = { x: width * 0.29 + 18 * size * (net?.extension ?? 0) + netBearing * 24 * size,
+      y: height * 0.88 - 31 * size * (net?.extension ?? 0) - (net?.natural ? 22 * net.haul * size : 0), z: 0 };
     const left = pointBetween(braceGrip, readyNet, singleHanded);
     const angle = clamp(Math.atan2(rail.x - grip.x, grip.y - rail.y) * 0.46, -0.4, 0.4);
     return { size, grip, curve, left, angle, tip, reel };
@@ -1113,10 +1139,33 @@
     drawHand(context, grip, size, 1, angle);
   }
 
-  function netFrame(state) {
+  function naturalNetFrame(state, view, motion) {
+    const recovery = !state.netMotion;
+    const landed = motion.outcome === 'caught';
+    const age = recovery ? Math.max(0, state.elapsed - motion.endedAt) : 0;
+    const drawIn = smooth(age / (landed ? .58 : .48));
+    if (recovery && !landed && drawIn >= 1) return null;
+    const progress = motion.progress ?? 1;
+    const extend = smooth(progress / .42);
+    const weight = smooth(progress / .23) * (landed ? 1 : 1 - drawIn);
+    const haul = landed ? smooth(age / .46) : 0;
+    const back = drawIn * (landed ? .34 : .78);
+    const x = mix(motion.x, state.player.x, back);
+    const y = mix(motion.y, state.player.y, back);
+    const z = motion.z + drawIn * (landed ? motion.kind === 'air' ? 10 : 20 : 13);
+    const ground = view?.world?.sample?.(x, y);
+    const hangingDrop = mix(7, 11, smooth((z + 3) / 14)) + (motion.capture ? 2.9 : 0);
+    const drop = ground?.wet ? Math.min(hangingDrop, Math.max(1, z + ground.depth * 23 - .25)) : hangingDrop;
+    return { ...motion, x, y, z, natural: true, weight, haul, drop, extension: extend * (1 - drawIn * (landed ? .62 : 1)),
+      tilt: (motion.tilt ?? .08) + (landed ? haul * .16 : drawIn * .09),
+      captureBlend: motion.capture ? smooth((state.elapsed - motion.capture.at) / .20) : 0 };
+  }
+
+  function netFrame(state, view) {
     const { netMotion, netFinish, player, fish } = state;
     const head = netMotion ?? netFinish ?? (state.phase === 'caught' ? fish : null);
     if (!head) return null;
+    if (state.mode === 'pond' && !state.comparison && (netMotion ?? netFinish)) return naturalNetFrame(state, view, head);
     const yaw = head.yaw ?? Math.atan2(head.y - player.y, head.x - player.x);
     const frame = { ...head, z: head.z ?? 1.4, yaw, radiusX: head.radiusX ?? 13, radiusY: head.radiusY ?? 10 };
     if (netMotion) {
@@ -1135,6 +1184,115 @@
     };
   }
 
+  function netRodPose(state, net) {
+    if (state.phase !== 'caught' || !net?.natural || !net.releaseRod) return state;
+    const amount = smooth((state.elapsed - net.endedAt) / .22);
+    if (amount >= 1) return state;
+    const { releaseRod } = net;
+    const { rod } = state;
+    return { ...state, rod: { ...rod,
+      tip: { ...rod.tip, ...pointBetween(releaseRod.tip, rod.tip, amount) },
+      flex: pointBetween(releaseRod.flex, rod.flex, amount), bend: mix(releaseRod.bend, rod.bend, amount) } };
+  }
+
+  function netPoint(net, ahead, side, depth = 0) {
+    const x = Math.cos(net.yaw);
+    const y = Math.sin(net.yaw);
+    const hang = ahead - depth * net.radiusX * .13;
+    return { x: net.x + x * hang - y * side, y: net.y + y * hang + x * side,
+      z: net.z + ahead * net.tilt - depth * net.drop };
+  }
+
+  function drawNetBag(context, view, net, wet, drawCatch) {
+    const opacity = net.weight * (wet ? .64 : 1);
+    if (opacity <= .03) {
+      drawCatch?.();
+      return;
+    }
+    const behind = { rim: [], mesh: [] };
+    const foreground = { rim: [], mesh: [] };
+    const center = cameraDepth(view.camera, net);
+    const stripe = (points, part) => {
+      const clipped = clipCable(points, .04, wet);
+      for (let index = 1; index < clipped.length; index++) {
+        const a = clipped[index - 1], b = clipped[index];
+        if (!a || !b) continue;
+        const side = cameraDepth(view.camera, a) + cameraDepth(view.camera, b) >= center * 2 ? behind : foreground;
+        side[part].push(a, b, null);
+      }
+    };
+    const levels = [{ down: 0, width: 1 }, { down: .27, width: .84 }, { down: .53, width: .63 },
+      { down: .78, width: .38 }, { down: 1, width: .13 }];
+    const knot = (level, angle) => netPoint(net, Math.cos(angle) * net.radiusX * level.width,
+      Math.sin(angle) * net.radiusY * level.width, level.down);
+    for (const level of levels) {
+      const segments = level.down === 0 ? 30 : 18;
+      stripe(Array.from({ length: segments + 1 }, (_, i) => knot(level, i / segments * tau)), level.down === 0 ? 'rim' : 'mesh');
+    }
+    for (let strand = 0; strand < 14; strand++) {
+      stripe(levels.map(level => knot(level, strand / 14 * tau - level.down * .13)), 'mesh');
+    }
+    const paint = (side, near) => {
+      const rim = projectPath(view, side.rim);
+      const mesh = projectPath(view, side.mesh);
+      if (mesh.length) line(context, mesh, wet ? '#7eaaa3' : near ? '#acbeaa' : '#506c62', near ? .92 : .76);
+      if (rim.length) {
+        line(context, rim, wet ? '#263e3c' : '#263735', wet ? 2.9 : 3.7);
+        line(context, rim, wet ? '#87a798' : '#c4ae80', wet ? 1.3 : 2.0);
+      }
+    };
+    context.save();
+    const baseAlpha = context.globalAlpha;
+    context.globalAlpha = baseAlpha * opacity;
+    paint(behind, false);
+    context.globalAlpha = baseAlpha;
+    drawCatch?.();
+    context.globalAlpha = baseAlpha * opacity;
+    paint(foreground, true);
+    context.restore();
+  }
+
+  function drawContainedFish(context, view, lifted) {
+    globalThis.FishingFishMesh?.draw(context, lifted.fish, view, { z: lifted.z, ...lifted.posture, clarity: view.clarity });
+  }
+
+  function drawNetHandle(context, view, net, pose, wet) {
+    const { left, size } = pose;
+    const grip = unproject(view, left, 18);
+    const fork = netPoint(net, -net.radiusX * 1.11, 0);
+    const branches = [netPoint(net, -net.radiusX * .92, -net.radiusY * .39), fork,
+      netPoint(net, -net.radiusX * .92, net.radiusY * .39)];
+    context.save();
+    context.globalAlpha *= net.weight * (wet ? .73 : 1);
+    for (const segment of [[grip, fork], branches]) {
+      const shaft = projectPath(view, clipCable(segment, .04, wet));
+      line(context, shaft, wet ? '#314b44' : '#253833', (wet ? 5.4 : 7.1) * size);
+      line(context, shaft, wet ? '#86a998' : '#a79368', (wet ? 3.4 : 4.4) * size);
+      if (!wet) line(context, shaft, '#ded0a4', 1.1 * size);
+    }
+    context.restore();
+  }
+
+  function drawNaturalNet(context, state, view, net, pose, drawCatch) {
+    const { left, size } = pose;
+    drawNetHandle(context, view, net, pose, false);
+    drawNetBag(context, view, net, false, drawCatch);
+    if (left.y < view.height + 22 * size) drawHand(context, left, size * .75, -1, .51 + .12 * net.extension);
+
+    if (view.reducedMotion || net.kind !== 'water' || !net.haul || net.haul >= .98) return;
+    const age = Math.max(0, state.elapsed - net.endedAt);
+    for (let index = 0; index < 5; index++) {
+      const fall = age - (.08 + index * .052);
+      if (fall <= 0 || fall > .25) continue;
+      const source = netPoint(net, -1, (index - 2) * net.radiusY * .22, .88);
+      const z = source.z - 108 * fall ** 2;
+      const p = z > .04 ? view.project(source.x, source.y, z) : null;
+      if (!p) continue;
+      const width = clamp(view.camera.focal / p.depth * .15, .55, 1.4);
+      oval(context, p.x, p.y, width, width * 1.9, `rgba(222,244,225,${.55 * (1 - fall / .25)})`);
+    }
+  }
+
   function drawNet(context, state, view, net, pose, drawCatch) {
     const { player, netMotion } = state;
     const { width, height } = view;
@@ -1143,6 +1301,10 @@
     if (armVisible) drawSleeve(context, left, size * 0.80, width, height, -1);
     if (!net) {
       if (armVisible) drawHand(context, left, size * 0.75, -1, pose.reel?.retrieving ? 0.41 + Math.sin(pose.reel.crank) * 0.25 : 0.51);
+      return;
+    }
+    if (net.natural) {
+      drawNaturalNet(context, state, view, net, pose, drawCatch);
       return;
     }
 
@@ -1296,7 +1458,8 @@
       const leg = anchors.findIndex((point, index) => index > 0 && (anchors[index - 1].z > 0) !== (point.z > 0));
       if (leg > 0) anchors.splice(leg, 0, entry);
     }
-    const slack = lifted ? 0 : Math.max(0, state.line.slackLength ?? 0);
+    const slack = lifted?.contained ? Math.max(0, (state.line.length ?? 0) - spanLength(tip, end))
+      : lifted ? 0 : Math.max(0, state.line.slackLength ?? 0);
     const legs = anchors.slice(1);
     const lengths = legs.map((point, index) => spanLength(anchors[index], point));
     const total = lengths.reduce((sum, length) => sum + length, 0);
@@ -1347,7 +1510,7 @@
   }
 
   function naturalFightingRig(state, view, tip, fish, lifted) {
-    if (state.mode !== 'pond' || state.comparison || state.phase !== 'fight' || !state.bobber || !fish) return null;
+    if (state.mode !== 'pond' || state.comparison || !(state.phase === 'fight' || lifted?.contained) || !state.bobber || !fish) return null;
     const { bobber, hookSet, line } = state;
     const oldEye = hookSet?.mount?.eye ?? floatPoint(bobber, -2.76);
     const oldMouth = bobber.biteAction?.mouth;
@@ -1509,6 +1672,8 @@
       return;
     }
 
+    const net = view.afloat ? null : netFrame(state, view);
+    state = netRodPose(state, net);
     const tip = visibleTip(state, view);
     let hanging = state.castMotion || state.phase === 'ready' && !view.afloat ? hangingTackle(view, tip) : null;
     const baitAge = state.baitMountedAt == null ? Infinity : state.elapsed - state.baitMountedAt;
@@ -1523,7 +1688,6 @@
     const terminal = castRig?.hook ?? flight ?? hanging;
     const bobber = ['waiting', 'bite'].includes(state.phase) ? state.bobber : null;
     const fish = ['fight', 'caught'].includes(state.phase) ? state.fish : null;
-    const net = view.afloat ? null : netFrame(state);
     const lifted = liftedPresentation(fish, state, view, net);
     const fightingRig = naturalFightingRig(state, view, tip, fish, lifted);
     const cable = castRig ? naturalCastCable(tip, castRig, view)
@@ -1532,12 +1696,13 @@
     const path = view.submerged ? (float || castRig ? [] : cable) : clipCable(cable, waterLevel(float), false);
     const surfaceCue = fish && state.phase === 'fight'
       ? lifted ? { ...lifted.fish, z: lifted.z } : (fish.air ?? 0) > 0.12 ? { ...fish, z: fish.air } : path.at(-1) ?? state.line.waterPoint : null;
-    const airCatch = lifted && state.phase === 'caught' && net?.kind === 'air';
+    const contained = Boolean(lifted?.contained);
+    const airCatch = lifted && !contained && state.phase === 'caught' && net?.kind === 'air';
     const lineFade = airCatch ? 1 - smooth((state.elapsed - (state.netFinish?.endedAt ?? state.elapsed) - 0.07) / 0.42) : 1;
     if (path.length > 1 && lineFade > 0.01) {
       context.save();
       context.globalAlpha = lineFade;
-      const tension = flight ? 0.34 : Math.max(lifted && !airCatch ? 0.36 : 0, state.line.ratio ?? state.line.tension ?? 0);
+      const tension = flight ? 0.34 : Math.max(lifted && !airCatch && !contained ? 0.36 : 0, state.line.ratio ?? state.line.tension ?? 0);
       drawWorldLine(context, view, path, tension);
       if (state.phase === 'fight') drawContactReflection(context, view, path, state.line.contact);
       context.restore();
@@ -1548,7 +1713,7 @@
     }
     if (castRig && !view.submerged) drawFloatStem(context, castRig.float, view, false, true);
     if (float && !view.submerged) drawFloat(context, float, state, view);
-    if (fish && !airCatch) drawFightFish(context, fish, state, view, net, lifted);
+    if (fish && !airCatch && !contained) drawFightFish(context, fish, state, view, net, lifted);
     if (state.phase === 'fallen' && !view.submerged) drawWaterOverlay(context, state, view);
     else {
       const pose = referencePose(state, view, net, tip);
@@ -1557,7 +1722,8 @@
           v: pose.grip.y / view.height, elapsed: state.elapsed };
       }
       drawRod(context, state, view, pose);
-      const catchBody = airCatch ? () => drawFightFish(context, fish, state, view, net, lifted) : null;
+      const catchBody = contained && lifted.z >= 0 ? () => drawContainedFish(context, view, lifted)
+        : airCatch ? () => drawFightFish(context, fish, state, view, net, lifted) : null;
       if (!view.afloat) drawNet(context, state, view, net, pose, catchBody);
       if (reach) {
         const hook = project(hanging.x, hanging.y, hanging.z);

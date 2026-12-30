@@ -576,7 +576,8 @@
       else simulation.net();
     }
     if (action === 'line' && !simulation.feedLine(payload.amount * simulation.rig.reel.rate / 42)) {
-      notify(simulation.state.line.capacity ? '线在水中、张力允许时可以收放。' : '当前是固定线手竿，可在装备里换渔轮。');
+      notify(simulation.state.netMotion?.stage || simulation.state.netFinish?.stage ? '左手正在拿抄网。收回抄网后再摇轮。'
+        : simulation.state.line.capacity ? '线在水中、张力允许时可以收放。' : '当前是固定线手竿，可在装备里换渔轮。');
     }
     if (action === 'drag' && !simulation.adjustDrag(payload.amount)) notify('装上渔轮后可调泄力。');
   }
@@ -667,7 +668,8 @@
     touchControls.setScene({ phase: state.phase, prepared: state.baited, equipped, stock: state.line.capacity,
       rodDropped: Boolean(state.droppedRod), canPickUp: canPickUpRod, swimming, canDive: !sinking,
       surveying: visit?.kind === 'survey', map: view === 'map', compared: comparison,
-      reeling: state.line.capacity > 0 && ['waiting', 'bite', 'fight'].includes(state.phase),
+      reeling: state.line.capacity > 0 && !state.netMotion?.stage && !state.netFinish?.stage
+        && ['waiting', 'bite', 'fight'].includes(state.phase),
       netBusy: Boolean(state.netMotion || state.netFinish),
       netReady: state.canNet && netVisible(),
     });
@@ -830,6 +832,16 @@
         : state.canNet && netVisible() ? ['鱼已提离水面', '停止收线，右击鼠标从下方抄入网。', '抄鱼 · 右键', 'net']
         : ['鱼已提离水面', '保持张力，把鱼引到抄网够得着的地方。'];
     }
+    if (state.phase === 'fight' && state.netMotion?.stage) {
+      const net = state.netMotion;
+      messages.fight = net.stage === 'secured' ? ['鱼已入网', '托稳网柄，把鱼收回来。']
+        : net.stage === 'scoop' ? ['网口正在托鱼', '稳住竿角，让鱼身落入网袋。']
+          : ['正在伸网', net.kind === 'air' ? '把网口伸到鱼身下方，稳住鱼竿。' : '先把网口伸到鱼身下方，再向上托。'];
+    } else if (state.phase === 'fight' && state.mode === 'pond' && (state.netFinish?.reason || recentEvent?.type === 'net-miss')) {
+      const reason = state.netFinish?.reason ?? recentEvent.text;
+      messages.fight = state.canNet && !state.netFinish && netVisible()
+        ? ['这次没抄到', reason, '抄鱼 · 右键', 'net'] : ['这次没抄到', reason];
+    }
     if (ready && state.droppedRod) messages.ready = ['钓组留在落竿处', '靠近水面上的竿柄，按 E 捞回。', '捞回鱼竿 E', 'equipment'];
     else if (ready && !equipped) messages.ready = ['空手入场', '从背包取出预装的竿、线和钩。', '取出鱼竿 E', 'equipment'];
     else if (ready && !state.baited) messages.ready = ['钩上还没挂饵', '从饵盒取' + state.bait.name + '，挂好再抛。', '挂饵 H', 'bait'];
@@ -876,7 +888,7 @@
       const population = simulation.ecology.visibleFish();
       if (state.comparison?.swimmer) population.push(state.comparison.swimmer);
       const fish = state.fish;
-      if (state.phase === 'fight' && fish && (fish.air ?? 0) <= 0.12) population.push(fish);
+      if (state.phase === 'fight' && fish && !state.netMotion?.capture && (fish.air ?? 0) <= 0.12) population.push(fish);
       perspective.render(state,{...options,...camera,looking:input.locked,rodControl:input.rodControl || touchControls.rodActive,touch:touchControls.visible,population});
       perspectiveDrawn=true;
     } else {
@@ -925,7 +937,8 @@
     }
     if (finished && (state.phase !== 'lost' || !isSwimming(state.player))) {
       if (resultAt===null) { resultAt=state.elapsed;clearMotion(); }
-      if (state.elapsed-resultAt >= (reduced.matches ? .10 : .60)) showResult();
+      const delay = reduced.matches ? .10 : state.phase === 'caught' && state.netFinish?.capture ? .67 : .60;
+      if (state.elapsed-resultAt >= delay) showResult();
     }
   }
 
@@ -1002,7 +1015,8 @@
     const traceButton = state.mode === 'pond' && trace.length
       ? button('查看张力记录', () => route('debug')) : null;
     if(state.phase==='caught') {
-      const record=profiles.report(state.fish,Math.max(0,state.elapsed-startedFight-.60),peak);
+      const landedAt = state.netFinish?.capture ? state.netFinish.endedAt : state.elapsed - .60;
+      const record=profiles.report(state.fish,Math.max(0,landedAt-startedFight),peak);
       if (state.mode === 'pond' && world.daypart && world.condition) {
         record.pondDaypart = world.daypart.id;
         record.pondCondition = world.condition.id;

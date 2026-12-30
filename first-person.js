@@ -1477,7 +1477,7 @@
   function drawImpactSpray(ctx, camera, impact, age) {
     const { id, x, y, intensity, kind, dx = 0, dy = 0 } = impact;
     if (age > .55 || intensity < .14) return;
-    const small = kind === 'cast-entry' ? .64 : 1;
+    const small = kind === 'cast-entry' ? .64 : kind === 'net-entry' ? .80 : 1;
     const random = seeded(Math.imul(id, 391193) ^ 523917);
     const particles = Math.round((3 + intensity * 10) * small);
     const direction = Math.atan2(dy, dx);
@@ -1506,7 +1506,7 @@
         const age = elapsed - impact.at;
         const { kind, intensity } = impact;
         const small = kind === 'cast-entry';
-        const life = small ? .76 : kind === 'wade' ? .9 : 1.32;
+        const life = small ? .76 : kind === 'wade' || kind === 'net-entry' ? .9 : 1.32;
         if (age < 0 || age >= life) continue;
         const center = project(camera, impact.x, impact.y, .10);
         const margin = center && Math.min(360, camera.focal / center.depth * 24);
@@ -3086,7 +3086,7 @@
       if (clipWater(ctx, world, camera)) {
         const underwaterView = {
           world, camera, project: (x, y, z) => projectUnderwater(camera, x, y, z), time: motion, width, height, reducedMotion,
-          clarity: this.climate.clarity,
+          clarity: this.climate.clarity, surfaceView: view,
         };
         drawCaustics(ctx, this.scenery.ripples, camera, motion, this.climate);
         drawSubmergedPlants(ctx, this.scenery.submerged, camera, motion);

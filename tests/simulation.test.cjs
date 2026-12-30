@@ -8,6 +8,7 @@ require('../ecology.js');
 require('../line-contact.js');
 require('../cast-flight.js');
 require('../hook-set.js');
+require('../net-sweep.js');
 require('../simulation.js');
 
 const world = globalThis.FishingWorld;
@@ -299,6 +300,8 @@ test('自然塘默认贴底钓组能将碎石坡脚的鲤鱼真实抄起', () =>
   const pitchGoals = { run: 0.6, return: 0.76, reeds: 0.96, tiring: 1.29 };
   const rodSpeed = 2.8 * stepSeconds;
   const limit = (value, maximum) => Math.max(-maximum, Math.min(maximum, value));
+  const netStages = new Set();
+  let dippedBelowFish = false;
 
   advanceUntil(simulation, (state) => state.phase !== 'fight', 22, (state) => {
     const { fish, player, rod, canNet, netMotion } = state;
@@ -310,17 +313,32 @@ test('自然塘默认贴底钓组能将碎石坡脚的鲤鱼真实抄起', () =>
       moveY = limit((fish.y - player.y) / 125, 0.45);
     }
     if (canNet && !netMotion) assert.ok(simulation.net());
+    if (state.netMotion) {
+      netStages.add(state.netMotion.stage);
+      if (state.netMotion.stage === 'dip') {
+        dippedBelowFish ||= FishingNetSweep.heightGap(state.netMotion, FishingNetSweep.body(fish)) > 1;
+      }
+    }
     assert.equal(state.line.length, castLength);
     const pitch = state.line.tensionNewtons > state.line.limitNewtons * .83
       ? Math.min(pitchGoals[mode], rod.pitch - .035) : pitchGoals[mode];
     return { brace: mode === 'run', moveX, moveY, rodY: limit(pitch - rod.pitch, rodSpeed) };
   });
 
-  const { phase, events, reason } = simulation.state;
+  const { phase, events, reason, netFinish, surfaceImpacts } = simulation.state;
   assert.equal(phase, 'caught', reason);
   assert.ok(events.some((event) => event.type === 'return'));
   const attempt = events.find((event) => event.type === 'net');
-  assert.ok(attempt && events.at(-1).time > attempt.time);
+  const secured = events.find(event => event.type === 'net-secured');
+  const rimContact = surfaceImpacts.filter(impact => impact.kind === 'net-entry');
+  assert.deepEqual([...netStages], ['reach', 'dip', 'scoop', 'secured']);
+  assert.ok(dippedBelowFish);
+  assert.equal(netFinish.kind, 'water');
+  assert.equal(netFinish.capture.fishId, id);
+  assert.equal(rimContact.length, 1);
+  assert.ok(world.sample(rimContact[0].x, rimContact[0].y).wet);
+  assert.ok(attempt.time < rimContact[0].at && rimContact[0].at < secured.time);
+  assert.ok(netFinish.endedAt - netFinish.capture.at >= .16);
   assert.equal(simulation.ecology.population.some((fish) => fish.id === id), false);
 });
 

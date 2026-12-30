@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-for (const file of ['world', 'waters', 'tackle', 'angler', 'ecology', 'line-contact', 'cast-flight', 'hook-set', 'simulation']) require(`../${file}.js`);
+for (const file of ['world', 'waters', 'tackle', 'angler', 'ecology', 'line-contact', 'cast-flight', 'hook-set', 'net-sweep', 'simulation']) require(`../${file}.js`);
 
 const { createWorld } = FishingWaters;
 const { PondEcology, BAITS } = FishingEcology;

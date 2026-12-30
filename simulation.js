@@ -12,6 +12,9 @@
   const CAST_SECONDS = 0.48;
   const NET_SECONDS = 0.46;
   const NET_RECOVERY_SECONDS = 0.56;
+  const NET_DIP_SECONDS = .27;
+  const NET_SWEEP_SECONDS = .61;
+  const NET_BAG_SECONDS = .17;
   const NET_RADIUS_X = 19;
   const NET_RADIUS_Y = 15;
   const AIR_NET_REACH = 3.3 * UNITS_PER_METER;
@@ -50,6 +53,11 @@
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
   const approach = (value, target, fraction) => value + (target - value) * fraction;
   const angleTo = (from, to) => Math.atan2(to.y - from.y, to.x - from.x);
+
+  function smoothProgress(value) {
+    const t = clamp(value, 0, 1);
+    return t * t * (3 - 2 * t);
+  }
 
   function direction(dx, dy) {
     const length = Math.hypot(dx, dy);
@@ -542,8 +550,9 @@
     }
 
     feedLine(amount) {
-      const { line, phase } = this.state;
+      const { line, phase, netMotion, netFinish } = this.state;
       if (!line.capacity || !['waiting','bite','fight'].includes(phase) || !Number.isFinite(amount)) return false;
+      if (netMotion?.stage || netFinish?.stage) return false;
       if (amount < 0 && line.tensionNewtons >= line.dragNewtons) return false;
       line.length = clamp(line.length + amount, 25, line.capacity);
       if (line.pathLength > 0) measureSlack(line, line.pathLength);
@@ -862,7 +871,8 @@
       const state = this.state;
       if (state.phase !== 'fight' || state.netMotion || state.netFinish) return false;
       if (!state.canNet || angler.isSwimming(state.player)) {
-        state.message = state.comparison || state.fish.hanging ? this.netObstruction() : '抄网还够不到。提竿把鱼引到近处浅层，等它游慢。';
+        state.message = state.comparison || state.fish.hanging || this.mode === 'pond' ? this.netObstruction()
+          : '抄网还够不到。提竿把鱼引到近处浅层，等它游慢。';
         this.lastMessageAt = state.elapsed;
         return false;
       }
@@ -874,7 +884,13 @@
         x: player.x + pull.x * 24, y: player.y + pull.y * 24, z: 13, kind,
         yaw: Math.atan2(pull.y, pull.x), radiusX: NET_RADIUS_X, radiusY: NET_RADIUS_Y, progress: 0,
       };
+      const netModel = this.mode === 'pond' ? globalThis.FishingNetSweep : null;
+      if (netModel) {
+        const net = state.netMotion;
+        Object.assign(net, { startedAt: state.elapsed, tilt: .07, stage: 'reach', lastFish: netModel.body(fish) });
+      }
       this.record('net', kind === 'air' ? '把网口伸到悬起的小鱼下方，稳住鱼竿。' : '抄网贴水伸过去，保持鱼头在网口前。');
+      if (netModel) state.events.at(-1).scoop = true;
       return true;
     }
 
@@ -975,7 +991,8 @@
 
       if (state.phase === 'fight') {
         this.stepEcology(dt, null);
-        this.fight(dt, previousTip, reel);
+        if (state.netMotion?.capture) this.liftLoadedNet(dt);
+        else this.fight(dt, previousTip, state.netMotion?.stage || state.netFinish?.stage ? 0 : reel);
         return state;
       }
 
@@ -1489,8 +1506,7 @@
       state.canNet = (netInAir || netInWater) && !angler.isSwimming(player) && clearNetSweep && !player.slipping && !state.netFinish;
       if (state.netMotion) {
         if (angler.isSwimming(player)) {
-          this.finishNet('miss');
-          this.record('net-miss', '失去脚下支撑，先游回浅处再伸网。');
+          this.missNet('失去脚下支撑，先游回浅处再伸网。');
           return;
         }
         this.moveNet(dt);
@@ -1506,6 +1522,10 @@
     moveNet(dt) {
       const state = this.state;
       const { player, fish, netMotion: net } = state;
+      if (net.stage) {
+        this.moveNaturalNet(net, dt);
+        return;
+      }
       net.progress = Math.min(1, net.progress + dt / NET_SECONDS);
       const soften = Math.min(1, dt * (6 + 10 * net.progress));
       net.x = approach(net.x, this.sweep.x, soften);
@@ -1527,18 +1547,142 @@
       const gap = fishHeight(fish) - net.z;
       const separated = airNet ? (!fish.hanging && !shallowDrop) || gap > 6 || gap < -2.0 : fish.depth > 0.62 || fish.hanging;
       if (missed || tooFar || separated || player.slipping || Math.hypot(this.fishVelocity.x, this.fishVelocity.y) > 77) {
-        this.finishNet('miss');
         const reason = player.slipping ? '脚下滑动时网口偏了，先站稳再伸网。' :
           airNet ? '网口没接到悬起的鱼。把鱼稳在身前，再从下面接网。' :
             fish.depth > 0.62 ? '鱼从网口下面穿过。再把鱼引到浅层。' : '鱼偏出网口了，重新把它引到近岸。';
-        this.record('net-miss', reason);
+        this.missNet(reason);
         return;
       }
+      this.landNet(airNet);
+    }
+
+    moveNaturalNet(net, dt) {
+      const { fish, player, elapsed } = this.state;
+      const model = globalThis.FishingNetSweep;
+      const before = { ...net };
+      const body = model.body(fish);
+      const age = elapsed - net.startedAt;
+      const air = net.kind === 'air';
+      const ahead = direction(fish.x - player.x, fish.y - player.y);
+      const extend = smoothProgress(age / NET_DIP_SECONDS);
+      const follow = 1 - Math.exp(-dt * 23);
+      const reach = air ? AIR_NET_REACH : NET_REACH;
+      const lead = air ? .055 : .09;
+      const aim = direction(fish.x - player.x + this.fishVelocity.x * lead, fish.y - player.y + this.fishVelocity.y * lead);
+      const distance = Math.min(aim.length, reach);
+      net.x = approach(net.x, player.x + approach(ahead.x * 24, aim.x * distance, extend), follow);
+      net.y = approach(net.y, player.y + approach(ahead.y * 24, aim.y * distance, extend), follow);
+      const yawError = Math.atan2(ahead.y, ahead.x) - net.yaw;
+      net.yaw += Math.atan2(Math.sin(yawError), Math.cos(yawError)) * follow * .5;
+      const bottom = this.world.sample(net.x, net.y);
+      const floor = bottom.wet ? -bottom.depth * DEPTH_SCALE + .95 : .5;
+      const lift = smoothProgress((age - NET_DIP_SECONDS) / (NET_SWEEP_SECONDS - NET_DIP_SECONDS));
+      net.stage = age < .105 ? 'reach' : age < NET_DIP_SECONDS ? 'dip' : 'scoop';
+      net.progress = Math.min(1, age / NET_SWEEP_SECONDS);
+      net.tilt = approach(air ? -.065 : -.14, air ? .062 : .14, lift);
+      const below = Math.max(floor, body.z - (air ? 5.5 : 4.5));
+      if (net.stage !== 'scoop') {
+        net.z = Math.max(floor, approach(13, below, smoothProgress((age - .045) / (NET_DIP_SECONDS - .045))));
+      } else {
+        net.scoopFrom ??= net.z;
+        net.scoopTo ??= air ? clamp(body.z + 4.8, .85, AIR_NET_MAX_Z) : Math.max(1.8, body.z + 5.2);
+        net.z = Math.max(floor, approach(net.scoopFrom, net.scoopTo, lift));
+      }
+      this.netWaterContact(before, net, dt);
+      if (player.slipping) {
+        this.missNet('脚下滑动时网口偏了，先站稳再伸网。');
+        return;
+      }
+      const near = ahead.length <= reach + (air ? 7 : 12);
+      const slow = Math.hypot(this.fishVelocity.x, this.fishVelocity.y) <= 77;
+      const unobstructed = !this.world.sample(fish.x, fish.y).reeds;
+      const validHeight = air ? fish.hanging || fish.depth < .22 : !fish.hanging && fish.air < .12;
+      const contact = net.stage === 'scoop' && near && slow && unobstructed && validHeight
+        ? model.crossing(before, net, net.lastFish, body) : null;
+      net.lastFish = body;
+      if (contact) {
+        net.capture = { ...contact, at: elapsed - dt * (1 - contact.time), angle: fish.angle,
+          air: fish.air, depth: fish.depth, hanging: fish.hanging, fishId: fish.id };
+        net.stage = 'secured';
+        net.bagFrom = { x: net.x, y: net.y, z: net.z, tilt: net.tilt, progress: net.progress };
+        this.state.canNet = false;
+        this.record('net-secured', '鱼已入网袋，托稳网柄收回来。');
+        Object.assign(this.state.events.at(-1), { point: { x: contact.x, y: contact.y, z: contact.z }, kind: net.kind });
+        return;
+      }
+      if (age < NET_SWEEP_SECONDS) return;
+      const above = model.heightGap(net, body) > 1.5;
+      const reason = !near ? '鱼拉出了网柄能及的范围。先引回身前再伸网。'
+        : !unobstructed ? '网口进不了草丛。换个线角，把鱼带回明水。'
+          : !slow ? '鱼加速游过网口。等它慢下来再托。'
+            : !validHeight || above ? (air ? '鱼的高度变了，网口没从下方托住。' : '鱼从网口上方滑过，放低网重新引鱼。')
+              : !model.inside(net, body) ? '鱼身偏出了网圈。把鱼带到网口正前方再抄。'
+                : '鱼钻到了网口下面。抬竿把它引到浅层再托。';
+      this.missNet(reason);
+    }
+
+    netWaterContact(before, net, dt) {
+      if (net.waterAt != null) return;
+      const rim = pose => {
+        const offset = (pose.tilt < 0 ? 1 : -1) * pose.radiusX;
+        return { x: pose.x + Math.cos(pose.yaw) * offset, y: pose.y + Math.sin(pose.yaw) * offset,
+          z: pose.z - Math.abs(pose.tilt) * pose.radiusX };
+      };
+      const from = rim(before);
+      const to = rim(net);
+      if (!(from.z > 0 && to.z <= 0)) return;
+      const cross = from.z / (from.z - to.z);
+      const x = approach(from.x, to.x, cross);
+      const y = approach(from.y, to.y, cross);
+      if (!this.world.sample(x, y).wet) return;
+      const at = this.state.elapsed - dt * (1 - cross);
+      const speed = (from.z - to.z) / Math.max(.001, dt) / UNITS_PER_METER;
+      net.waterAt = at;
+      this.addSurfaceImpact('net-entry', x, y, direction(to.x - from.x, to.y - from.y), clamp(.14 + speed * .08, .16, .46), 0, at);
+    }
+
+    liftLoadedNet(dt) {
+      const { netMotion: net, line, rod, player, elapsed } = this.state;
+      if (angler.isSwimming(player) || player.slipping) {
+        this.missNet('脚下失去支撑，网口滑回水里。站稳后再抄。');
+        return;
+      }
+      const lift = smoothProgress((elapsed - net.capture.at) / NET_BAG_SECONDS);
+      const from = net.bagFrom;
+      net.x = approach(from.x, player.x, lift * .09);
+      net.y = approach(from.y, player.y, lift * .09);
+      net.z = from.z + lift * (net.kind === 'air' ? 2.8 : 4.5);
+      net.tilt = approach(from.tilt, .04, lift);
+      net.progress = approach(from.progress, 1, lift);
+      const settle = 1 - Math.exp(-dt * 20);
+      for (const reading of ['tension', 'tensionNewtons', 'requestedNewtons', 'ratio', 'rodMomentNm']) {
+        line[reading] = approach(line[reading] ?? 0, 0, settle);
+      }
+      respondToRodLoad(rod, this.rig.rod, rodAxis(rod), NO_FLEX, 0, dt);
+      rod.bend = approach(rod.bend, 0, settle);
+      rod.tip = rodTip(player, rod.yaw, rod.pitch, this.rig.rod.length, rod.flex);
+      if (lift >= 1) this.landNet(net.kind === 'air');
+    }
+
+    missNet(reason) {
+      const scoop = Boolean(this.state.netMotion?.stage);
+      this.finishNet('miss');
+      if (scoop) {
+        this.state.netFinish.reason = reason;
+        delete this.state.netFinish.capture;
+      }
+      this.record('net-miss', reason);
+    }
+
+    landNet(airNet) {
+      const state = this.state;
+      const { player, fish, rod } = state;
       this.finishNet('caught');
       state.phase = 'caught';
       state.canNet = false;
       if (state.comparison) this.describeOutcome('caught', `鲤鱼头部和鱼身穿过网口，成功抄起。`, '换个岸位，再试同一片水面。',
         { fishDepth: fish.depth, netDistance: Math.hypot(player.x - fish.x, player.y - fish.y) / 25 });
+      if (state.netFinish?.stage) state.netFinish.releaseRod = { tip: { ...rod.tip }, flex: { ...rod.flex }, bend: rod.bend };
       unloadTackle(state);
       if (fish.id != null) this.ecology.land(fish.id);
       state.trainingResult = angler.settleTraining(player, this.profile);

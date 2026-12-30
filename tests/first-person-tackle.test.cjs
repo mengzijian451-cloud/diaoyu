@@ -33,6 +33,7 @@ function strokesInFrame(state, view, render = draw) {
   const strokes = [];
   let path;
   const context = new Proxy({
+    globalAlpha: 1,
     beginPath() { path = []; },
     moveTo(x, y) { path.push({ x, y }); },
     lineTo(x, y) { path.push({ x, y }); },
@@ -509,6 +510,66 @@ test('悬起轻鱼时线跟随仰起的鱼嘴，网接住后鱼卧在篮内', ()
     assert.ok(Math.hypot(landedLine.at(-1).x - heldMouth.x, landedLine.at(-1).y - heldMouth.y) < .01);
   } finally {
     mesh.draw = realDraw;
+  }
+});
+
+test('自然抄网按网口倾角分开水上和水下网沿', () => {
+  const state = { ...readyState(0), mode: 'pond', phase: 'fight', elapsed: 7,
+    fish: { x: 244, y: 322, weight: .6, species: 'carp', angle: .17, depth: .4 },
+    netMotion: { kind: 'water', x: 244, y: 320, z: -7, yaw: 0, tilt: .2, radiusX: 16, radiusY: 12, progress: .58, stage: 'dip' } };
+  const view = viewAt(0, -.30);
+  const rim = (state, submerged) => strokesInFrame(state, view, submerged ? drawSubsurfaceLine : draw)
+    .find(stroke => stroke.path.length && stroke.color === (submerged ? '#87a798' : '#c4ae80'));
+  assert.ok(rim(state, true));
+  assert.equal(rim(state, false), undefined);
+  const shiftedWater = { ...view, surfaceView: view, project(x, y, z) {
+    const point = view.project(x, y, z);
+    return point && { ...point, x: point.x + (z < .04 ? 31 : 0) };
+  } };
+  const wetStrokes = strokesInFrame(state, shiftedWater, drawSubsurfaceLine);
+  const ahead = -state.netMotion.radiusX * .92;
+  const junction = shiftedWater.project(state.netMotion.x + ahead, state.netMotion.y - state.netMotion.radiusY * .39,
+    state.netMotion.z + ahead * state.netMotion.tilt);
+  assert.ok(wetStrokes.some(stroke => stroke.color === '#86a998' && stroke.path.some(point => point
+    && Math.hypot(point.x - junction.x, point.y - junction.y) < .01)));
+  assert.ok(strokesInFrame(state, view).every(stroke => stroke.color !== '#86a998'));
+  const scooping = { ...state, netMotion: { ...state.netMotion, z: .2, progress: .8, stage: 'scoop' } };
+  assert.ok(rim(scooping, true));
+  assert.ok(rim(scooping, false));
+});
+
+test('自然抄网从水下托鱼到收网时钓线不断开，竿梢连续回弹', () => {
+  require('../fish-mesh.js');
+  const mesh = globalThis.FishingFishMesh;
+  const view = { ...viewAt(0, -.28), world: { sample: () => ({ wet: true, depth: 1.4 }) } };
+  const fish = { id: 5, x: 245, y: 322, z: -4, depth: 4 / 23, weight: .48, species: 'crucian', angle: .8 };
+  const rod = { yaw: 0, tip: { x: 257, y: 321, z: 33 }, flex: { x: -1, y: 1, z: -3 }, bend: .28 };
+  const netMotion = { kind: 'water', x: 244, y: 321, z: 2, yaw: .08, tilt: .10, radiusX: 18, radiusY: 13, progress: 1,
+    stage: 'secured', capture: { ...fish, at: 7, hanging: false, air: 0 } };
+  const secured = { ...readyState(0), mode: 'pond', phase: 'fight', elapsed: 7.16, fish, rod, netMotion, line: { length: 110 } };
+  const caught = { ...secured, phase: 'caught', netMotion: null, netFinish: { ...netMotion, endedAt: secured.elapsed,
+    outcome: 'caught', releaseRod: rod }, rod: { ...rod, tip: { x: 258, y: 320, z: 36 }, flex: { x: 0, y: 0, z: 0 }, bend: 0 } };
+  const fishDraw = mesh.draw;
+  const pictures = [];
+  mesh.draw = (context, fish, camera, pose) => { pictures.push({ fish, pose }); return fishDraw(context, fish, camera, pose); };
+  try {
+    assert.deepEqual(lineInFrame(secured, view), lineInFrame(caught, view));
+    assert.equal(pictures.length, 0, 'the bag-held fish is still underwater');
+    strokesInFrame(caught, view, drawSubsurfaceLine);
+    assert.equal(pictures.length, 1);
+    assert.ok(pictures[0].pose.z < 0);
+    const lift = { ...caught, elapsed: 7.70 };
+    const line = lineInFrame(lift, view);
+    assert.equal(pictures.length, 2);
+    const held = pictures[1];
+    assert.ok(held.pose.z > 6);
+    const mouth = mesh.mouth(held.fish, held.pose.z, held.pose);
+    const endpoint = view.project(mouth.x, mouth.y, mouth.z);
+    assert.ok(Math.hypot(line.at(-1).x - endpoint.x, line.at(-1).y - endpoint.y) < .01);
+    const tip = view.project(lift.rod.tip.x, lift.rod.tip.y, lift.rod.tip.z);
+    assert.ok(Math.hypot(line[0].x - tip.x, line[0].y - tip.y) < .01);
+  } finally {
+    mesh.draw = fishDraw;
   }
 });
 
