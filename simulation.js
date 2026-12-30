@@ -2228,7 +2228,8 @@
       }
       const snappedOnShock = line.requestedNewtons >= weak.limitNewtons * IMMEDIATE_BREAK_FACTOR;
       const wornKnot = Boolean(line.lastAbrasion?.knot && line.knotWear >= 1);
-      if (snappedOnShock || this.overloadTime > 0.46 || line.wear >= 1 || line.mainWear >= 1 || wornKnot) {
+      const wearLimitReached = line.wear >= 1 || line.mainWear >= 1 || wornKnot;
+      if (snappedOnShock || this.overloadTime > 0.46 || wearLimitReached) {
         const part = line.wear >= 1 ? 'leader' : line.mainWear >= 1 ? 'main' : wornKnot ? 'knot' : weak.id;
         const names = { leader: '子线', main: '主线', knot: '结节', hook: '鱼钩', tip: '竿梢' };
         line.failurePart = part;
@@ -2242,8 +2243,10 @@
           abraded && abrasion ? '卸力后沿岸换线角，先让线离开障碍。'
             : abraded ? '沿岸横移换线角，先让线离开草或倒木。' : '听见竿线紧响就送竿，或顺鱼方向跟一步卸力。',
           { part, partName: names[part], wear,
-            ...(abraded && abrasion ? { abrasion } : {}),
-            seconds: this.overloadSeconds, snappedOnShock });
+            ...(abraded && abrasion ? { abrasion, abrasionName: CONTACT_NAMES[abrasion.kind] } : {}),
+            trigger: wearLimitReached ? 'wear' : snappedOnShock ? 'shock' : 'overload',
+            seconds: this.overloadSeconds, snappedOnShock,
+            ...(snappedOnShock ? { shockLimitNewtons: weak.limitNewtons * IMMEDIATE_BREAK_FACTOR } : {}) });
         return true;
       }
 
@@ -2257,8 +2260,10 @@
       } else if (this.slackTime < 0.2) this.warnedSlack = false;
       const hold = this.mode === 'drill' ? 1 : this.holdQuality;
       if (this.slackTime > (fish.stamina > 35 ? 3.85 : 9.5) * hold) {
-        this.finishLost(fish.mode === 'jump' ? '鱼跃出水面甩掉了钩。' : state.comparison ? '松线持续太久，鱼甩掉了钩。' : '弛线持续太久，鱼甩掉了钩。', 'slack',
-          '鱼回游时抬竿补松线，必要时沿稳固岸面退一小步。', { seconds: this.slackTime });
+        const jumped = fish.mode === 'jump';
+        this.finishLost(jumped ? '鱼跃出水面甩掉了钩。' : state.comparison ? '松线持续太久，鱼甩掉了钩。' : '弛线持续太久，鱼甩掉了钩。', 'slack',
+          '鱼回游时抬竿补松线，必要时沿稳固岸面退一小步。',
+          { seconds: this.slackTime, jumped });
         return true;
       }
       return false;
@@ -2320,6 +2325,7 @@
         this.record('swim-enter', pulled
           ? '鱼线把你一路拉离浅滩。单手朝岸划水并送竿，必要时按 G 松竿。'
           : '双脚离开水底，开始游泳。按住 Z 潜水，松开上浮。');
+        state.events.at(-1).pulled = pulled;
         if (this.mode === 'pond') this.ecology.disturb(player.x, player.y, 0.33);
       }
       if (!drowned) return;

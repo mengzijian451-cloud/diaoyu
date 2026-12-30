@@ -9,6 +9,7 @@
   const fieldHUD = globalThis.FishingFieldHUD;
   const fieldAudio = new globalThis.FishingPondAudio.SpatialAudio();
   const canvas = $('pond');
+  const pauseDialog = $('field-pause');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const career = profiles.load();
   const pages = ['home', 'demo', 'maps', 'prepare', 'play', 'guide', 'debug', 'result', 'systems-root'];
@@ -38,6 +39,12 @@
   let demoSites;
   let castStyle = 'overhead';
   let fieldView = false;
+  let fieldPaused = false;
+  let fieldModalOpen = false;
+  let pageDeparted = false;
+  let accumulator = 0;
+  let lastFrame;
+  let renderTime;
   const demoReports = new Map();
   const isDemo = () => visit?.kind === 'comparison';
   const isTutorial = () => visit?.kind === 'tutorial';
@@ -59,6 +66,7 @@
     onAction: handleAction,
     getPhase: () => simulation?.state.phase,
     getView: () => screen === 'play' ? view : 'map',
+    canInteract: canRunField,
     getAimOrigin: () => world.suggestedCast[simulation.state.scenario],
     screenToWorld: (u, v) => mapRenderer.screenToWorld(u, v),
     mouseSurface: $('play'),
@@ -221,6 +229,50 @@
     if (camera) Object.assign(camera, { strideYaw: null, tracking: false, manualPause: 0, lookSwing: null });
   }
 
+  function canRunField() {
+    return screen === 'play' && !fieldPaused && !fieldModalOpen && !pageDeparted && !document.hidden;
+  }
+
+  function resetFieldInput() {
+    clearMotion();
+    input.requireNeutral();
+    accumulator = 0;
+    lastFrame = undefined;
+  }
+
+  function syncFieldActivity() {
+    const showPause = screen === 'play' && fieldPaused && !fieldModalOpen;
+    $('play').dataset.paused = String(screen === 'play' && fieldPaused);
+    if (showPause && !pauseDialog.open && !document.hidden && !pageDeparted) pauseDialog.showModal();
+    if (!showPause && pauseDialog.open) pauseDialog.close();
+    fieldAudio.setActive(canRunField());
+  }
+
+  function pauseField() {
+    if (screen !== 'play') return;
+    if (!fieldPaused) {
+      fieldPaused = true;
+      resetFieldInput();
+    }
+    syncFieldActivity();
+  }
+
+  function setFieldModalOpen(open) {
+    fieldModalOpen = open;
+    if (screen === 'play') resetFieldInput();
+    syncFieldActivity();
+  }
+
+  function resumeField() {
+    if (screen !== 'play' || !fieldPaused || fieldModalOpen || pageDeparted || document.hidden) return;
+    fieldPaused = false;
+    syncFieldActivity();
+    canvas.focus({ preventScroll: true });
+    resetFieldInput();
+    input.resume();
+    fieldAudio.unlock();
+  }
+
   function reset({ keepPosition = false, start = simulation.state.scenario } = {}) {
     simulation.reset(start, { keepPosition });
     if (!visit) profiles.applyServiceWear(career, simulation);
@@ -244,6 +296,7 @@
       if (simulation.state.phase === 'releasing') reset({keepPosition:true});
       if (['home','prepare'].includes(page) && simulation.state.phase === 'ready' && simulation.state.player.equipped) simulation.equip(false);
       clearMotion();
+      fieldPaused = false;
       if (document.fullscreenElement === $('play')) document.exitFullscreen().catch(() => {});
     }
     if (visit && ['home','demo','maps','prepare'].includes(page)) endVisit();
@@ -254,9 +307,10 @@
     }
     screen = page;
     touchControls.setActive(page === 'play');
-    fieldAudio.setActive(page === 'play' && !document.hidden);
-    if (page === 'play' && globalThis.navigator?.userActivation?.isActive) fieldAudio.unlock();
     for (const id of pages) $(id).hidden = id !== page;
+    if (page === 'play' && (document.hidden || pageDeparted)) pauseField();
+    else syncFieldActivity();
+    if (canRunField() && globalThis.navigator?.userActivation?.isActive) fieldAudio.unlock();
     if (page === 'home') renderHome();
     if (page === 'demo') renderDemo();
     if (page === 'maps') renderMaps();
@@ -274,7 +328,7 @@
       renderFieldOptions();
       if (!guidedCast()) $('demo-float').hidden = true;
       renderViewButton();
-      canvas.focus({ preventScroll: true });
+      if (canRunField()) canvas.focus({ preventScroll: true });
     }
     save();
   }
@@ -534,7 +588,7 @@
   }
 
   function handleAction(action, payload = {}) {
-    if (screen !== 'play') return;
+    if (!canRunField()) return;
     if (visit?.kind === 'survey' && !['reset','rest','view'].includes(action)) return;
     const { phase, player } = simulation.state;
     if (phase === 'fallen' || phase === 'caught' || phase === 'releasing') return;
@@ -1130,6 +1184,52 @@
     return canvas;
   }
 
+  function pondFailureReview(report) {
+    const section = document.createElement('section');
+    section.id = 'pond-failure-review';
+    section.dataset.cause = report.cause;
+    if (report.facts.length) {
+      const evidence = document.createElement('dl');
+      evidence.setAttribute('aria-label', '失败时的关键数据');
+      for (const [label, value] of report.facts) {
+        const row = document.createElement('div'), metric = document.createElement('dt'), reading = document.createElement('dd');
+        metric.textContent = label;
+        reading.textContent = value;
+        row.append(metric, reading);
+        evidence.append(row);
+      }
+      section.append(evidence);
+    }
+    if (report.advice) {
+      const advice = document.createElement('p');
+      advice.id = 'pond-failure-next';
+      const label = document.createElement('strong');
+      label.textContent = '下次怎么做';
+      advice.append(label, document.createTextNode(report.advice));
+      section.append(advice);
+    }
+    if (report.timeline.length) {
+      const details = document.createElement('details'), summary = document.createElement('summary'), list = document.createElement('ol');
+      details.id = 'pond-failure-timeline';
+      summary.textContent = '本竿时间线';
+      for (const event of report.timeline) {
+        const row = document.createElement('li'), time = document.createElement('time');
+        const content = document.createElement('div'), stage = document.createElement('strong'), description = document.createElement('p');
+        row.dataset.event = event.type;
+        time.dateTime = `PT${event.seconds.toFixed(2)}S`;
+        time.textContent = `${event.seconds.toFixed(1)} 秒`;
+        stage.textContent = event.label;
+        description.textContent = event.text;
+        content.append(stage, description);
+        row.append(time, content);
+        list.append(row);
+      }
+      details.append(summary, list);
+      section.append(details);
+    }
+    return section;
+  }
+
   function showResult() {
     const state=simulation.state;
     const snapshot = roundReview.report();
@@ -1218,11 +1318,15 @@
     }else{
       if (!visit) career.failures+=1;
       const card=document.createElement('article');card.className='failure-card glass';
+      const failure = !visit && world.id === 'pond' && state.mode === 'pond'
+        ? globalThis.FishingAfterAction.failureReport(state) : null;
+      if (failure) card.classList.add('pond-failure-card');
       const heading=document.createElement('h1');
-      heading.id='result-title';heading.textContent=state.phase==='fallen' ? (state.player.drownCause === 'breath' ? '水下缺氧' : '水中耐力耗尽') :
-        ({tip:'断竿跑鱼',hook:'脱钩跑鱼',leader:'断线跑鱼',main:'断线跑鱼',knot:'切线跑鱼'})[state.line.failurePart]??'脱钩跑鱼';
-      const reason=document.createElement('p');reason.textContent=state.reason;
+      heading.id='result-title';heading.textContent = failure?.title ?? (state.phase==='fallen' ? (state.player.drownCause === 'breath' ? '水下缺氧' : '水中耐力耗尽') :
+        ({tip:'断竿跑鱼',hook:'脱钩跑鱼',leader:'断线跑鱼',main:'断线跑鱼',knot:'切线跑鱼'})[state.line.failurePart]??'脱钩跑鱼');
+      const reason=document.createElement('p');reason.textContent=state.outcome?.reason || state.reason;
       card.append(heading,reason);
+      if (failure) card.append(pondFailureReview(failure));
       if (waterImpact) {
         const consequence = document.createElement('p'); consequence.className = 'water-consequence';
         const losses = [waterImpact.baitLost ? '本次挂上的饵已丢失。' : '',
@@ -1232,7 +1336,7 @@
         card.append(consequence);
       }
       const evidence = state.outcome?.evidence;
-      if (evidence?.abrasion) {
+      if (!failure && evidence?.abrasion) {
         const { kind, pressureN, slideMps } = evidence.abrasion;
         const wear = document.createElement('p');
         wear.textContent = `末次有效摩擦在${obstacleNames[kind] ?? '障碍'}处。磨损 ${Math.round(evidence.wear * 100)}%，接触压力 ${pressureN.toFixed(1)} N，擦过速度 ${slideMps.toFixed(2)} m/s。`;
@@ -1429,13 +1533,27 @@
     const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
     link.download='diaotu-tension.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),750);
   };
-  window.addEventListener('pagehide',save);
-  window.addEventListener('pagehide',()=>{input.releasePointer();fieldAudio.setActive(false);});
-  window.addEventListener('pageshow',()=>fieldAudio.setActive(screen === 'play' && !document.hidden));
-  document.addEventListener('visibilitychange',()=>fieldAudio.setActive(screen === 'play' && !document.hidden));
-  window.addEventListener('pointerdown',()=>{ if (screen === 'play') fieldAudio.unlock(); });
-  window.addEventListener('blur',()=>{auxiliary={};hudBrace=false;});
+  pauseDialog.addEventListener('cancel', event => event.preventDefault());
+  $('field-resume').addEventListener('click', resumeField);
+  window.addEventListener('pagehide', () => {
+    pageDeparted = true;
+    pauseField();
+    save();
+  });
+  window.addEventListener('pageshow', () => {
+    pageDeparted = false;
+    syncFieldActivity();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseField();
+    else syncFieldActivity();
+  });
+  document.addEventListener('freeze', pauseField);
+  document.addEventListener('resume', syncFieldActivity);
+  window.addEventListener('pointerdown', () => { if (canRunField()) fieldAudio.unlock(); });
+  window.addEventListener('blur', pauseField);
   window.addEventListener('keydown',event=>{
+    if (fieldModalOpen || (screen === 'play' && !canRunField())) return;
     if (screen === 'play') fieldAudio.unlock();
     if(event.code==='Escape'&&!input.locked&&screen!=='home'&&screen!=='result'&&!$('systems-root').contains(document.activeElement)){
       const target=screen==='debug'?$('trace-back').dataset.route:screen==='guide'?'play':visit?.kind==='survey'?'maps':guidedCast()?endVisitPage():'home';
@@ -1451,16 +1569,16 @@
     }
   });
 
-  let accumulator=0;
-  let lastFrame;
   function frame(now) {
-    let lag=(now-(lastFrame??now))/1000;
+    const lag=(now-(lastFrame??now))/1000;
     lastFrame=now;
-    if(screen==='play') {
-      accumulator+=Math.min(Math.max(0,lag),.085);
+    if(canRunField()) {
+      const activeDelay = Math.min(Math.max(0,lag),.085);
+      accumulator+=activeDelay;
+      renderTime = renderTime === undefined ? now : renderTime + activeDelay * 1000;
       while(accumulator>=1/60&&screen==='play'){tick(1/60);accumulator-=1/60;}
-      if(screen==='play')drawGame(now);
-    } else {
+      if(screen==='play')drawGame(renderTime);
+    } else if (screen !== 'play') {
       accumulator=0;
       if (screen === 'systems-root' && simulation.state.player.resting) {
         globalThis.FishingAngler.recover(simulation.state.player, Math.min(Math.max(0,lag),0.085));
@@ -1469,7 +1587,17 @@
     }
     requestAnimationFrame(frame);
   }
-  const launchView = new URLSearchParams(location.search).get('view');
+  const launch = new URLSearchParams(location.search);
+  const launchView = launch.get('view');
+  const diagnostics = globalThis.FishingDiagnostics.mount($('diagnostics-dialog'), {
+    triggers: [$('home-version'), $('play-version'), $('result-version')],
+    getSnapshot: () => globalThis.FishingDiagnostics.snapshot({
+      screen, visit: visit?.kind, view, device: touchControls.visible ? 'touch' : input.device, world, simulation, camera,
+    }),
+    onOpen: () => setFieldModalOpen(true),
+    onClose: () => setFieldModalOpen(false),
+  });
   route(launchView === 'first-person' ? 'play' : launchView === 'pond-demo' ? 'demo' : 'home');
+  if (launch.get('diagnostics') === '1') diagnostics.open();
   requestAnimationFrame(frame);
 })();

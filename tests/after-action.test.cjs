@@ -74,6 +74,45 @@ test('泄力和松线按连续事件计一次，鱼已经入网的松线不会�
   close(result.sampleSeconds, beforeNet.sampleSeconds);
 });
 
+test('正式失败复盘区分冲击、持续过载、磨损和松线，并保留早期漂相和刺鱼', () => {
+  const { state } = simulation();
+  const event = (type, time, extra = {}) => ({ type, time, text: type, ...extra });
+  state.events = [event('cast', 20), event('tap', 22), event('bite', 24), event('hook', 24.2, { forceN: 24.5 }),
+    ...Array.from({ length: 15 }, (_, index) => event('run', 25 + index)), event('lost', 40)];
+  const evidence = { partName: '子线', limitNewtons: 53, requestedNewtons: 94, peakNewtons: 69,
+    snappedOnShock: true, trigger: 'shock', seconds: 1 / 60 };
+  state.outcome = { code: 'overload', next: '送竿卸力。', evidence };
+  const shock = review.failureReport(state);
+  assert.equal(shock.cause, 'shock');
+  assert.deepEqual(shock.facts, [['失效部件', '子线'], ['瞬间拉力需求', '94.0 N'],
+    ['当时钓组承载上限', '53.0 N'], ['本竿张力峰值', '69.0 N']]);
+  assert.deepEqual(shock.timeline.slice(0, 3).map(row => row.type), ['cast', 'bite', 'hook']);
+  assert.match(shock.timeline[2].text, /24\.5 N/);
+  assert.equal(shock.timeline.at(-1).seconds, 20);
+  assert.equal(shock.timeline.at(-1).type, 'lost');
+  assert.ok(shock.timeline.length <= 11);
+
+  Object.assign(evidence, { trigger: 'overload', snappedOnShock: false, tensionNewtons: 61, seconds: .42 });
+  const overload = review.failureReport(state);
+  assert.equal(overload.cause, 'overload');
+  assert.ok(overload.facts.some(([label, value]) => label === '末段连续超限' && value === '0.4 秒'));
+
+  state.outcome.code = 'abrasion';
+  Object.assign(evidence, { trigger: 'wear', snappedOnShock: true, wear: 1, abrasionName: '倒木', abrasion: { pressureN: 22 } });
+  const wear = review.failureReport(state);
+  assert.equal(wear.cause, 'abrasion');
+  assert.ok(wear.facts.some(([label, value]) => label === '末次磨线位置' && value === '倒木'));
+  assert.ok(wear.facts.some(([label, value]) => label === '瞬间拉力需求' && value === '94.0 N'));
+
+  state.outcome = { code: 'slack', next: '及时收紧松线。', evidence: { seconds: 3.1 } };
+  const slack = review.failureReport(state);
+  assert.equal(slack.cause, 'slack');
+  assert.deepEqual(slack.facts, [['松线风险累计', '3.1 秒']]);
+  state.outcome.evidence.jumped = true;
+  assert.equal(review.failureReport(state).cause, 'jump');
+  assert.match(review.failureReport(state).advice, /压低竿梢/);
+});
+
 test('历史最佳保持同模式同岸位，失败不覆写，速度和稳定度各自记成绩', () => {
   const data = career.load(null);
   const shore = 'training:pond:shore';
@@ -104,6 +143,11 @@ test('正式局落水只结算一次本次饵料并在新钓场保持真实承�
   assert.equal(state.outcome?.code, 'drowned');
   assert.equal(state.outcome.evidence.drownCause, 'stamina');
   assert.ok(state.outcome.evidence.depthAfter > 1);
+  const recap = review.failureReport(state);
+  assert.equal(recap.cause, 'stamina');
+  assert.equal(recap.timeline[0].type, 'swim-enter');
+  assert.equal(recap.timeline.at(-1).type, 'fallen');
+  assert.ok(recap.facts.some(([name, value]) => name === '结算位置水深' && value.endsWith(' m')));
   const impact = career.settleDrowning(data, state);
   assert.deepEqual(impact, { baitLost: true, gearAffected: true, usedSpare: false, wear: .12, mainWear: .05, knotWear: .16 });
   assert.equal(state.baitRemaining, 0);

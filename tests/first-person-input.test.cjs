@@ -14,6 +14,7 @@ function harness(locked = true) {
   let phase = 'ready';
   let time = 1000;
   let pad;
+  let interactive = true;
   const canvas = {
     addEventListener(type, listener) { canvasListeners.set(type, listener); },
     focus() {},
@@ -26,9 +27,11 @@ function harness(locked = true) {
     onAction: (action, payload = {}) => calls.push({ action, ...payload }),
     getPhase: () => phase,
     getView: () => 'first',
+    canInteract: () => interactive,
   });
   return {
     input, calls,
+    setInteractive(value) { interactive = value; },
     changePhase(value) { phase = value; },
     advance(ms) { time += ms; },
     release(code) { listeners.get('keyup')({ code }); },
@@ -268,6 +271,45 @@ test('左键点击拖竿不请求锁定，只有主动操作才请求鼠标锁�
   assert.equal(input.pointerRequested, true);
   input.keyDown({ code: 'Escape', preventDefault() {} });
   assert.equal(input.pointerExitRequested, true);
+});
+
+test('暂停释放鼠标捕获，屏蔽按键和滚轮，回来后不会继承旧的左键或手柄输入', () => {
+  const { input, calls, changePhase, setInteractive, canvasEvent, gamepad } = harness(false);
+  let capture = null;
+  Object.assign(input.canvas, {
+    setPointerCapture(id) { capture = id; },
+    hasPointerCapture(id) { return capture === id; },
+    releasePointerCapture() { capture = null; },
+  });
+  changePhase('fight');
+  input.keyDown({ code: 'KeyW', preventDefault() {} });
+  input.pointerDown({ ...pointer(), pointerId: 1 });
+  assert.equal(capture, 1);
+
+  setInteractive(false);
+  input.releasePointer();
+  input.requireNeutral();
+  input.keyDown({ code: 'KeyQ', preventDefault() {} });
+  canvasEvent('wheel', { deltaY: 100 });
+  assert.equal(input.consume(dt).moveY, 0);
+  assert.deepEqual(calls, []);
+  assert.equal(capture, null);
+
+  setInteractive(true);
+  const heldPad = gamepad(12);
+  heldPad.axes[1] = -1;
+  input.pointerMove(pointer({ x: 520 }));
+  input.pointerMove(pointer({ x: 541 }));
+  let frame = input.consume(dt);
+  assert.equal(frame.rodManipulating, false);
+  assert.equal(frame.moveY, 0);
+  assert.equal(frame.reel, 0);
+  gamepad();
+  input.consume(dt);
+  input.pointerDown(pointer({ x: 541 }));
+  input.pointerMove(pointer({ x: 560 }));
+  frame = input.consume(dt);
+  assert.ok(frame.rodX > 0);
 });
 
 test('收放线按住时持续输入，和走位、压竿并行，松手立即停线轮', () => {

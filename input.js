@@ -52,7 +52,8 @@
   }
 
   class Input {
-    constructor(canvas, { onAction, getPhase, world, getAimOrigin, screenToWorld, getView = () => 'map', mouseSurface = canvas }) {
+    constructor(canvas, { onAction, getPhase, world, getAimOrigin, screenToWorld, getView = () => 'map',
+      canInteract = () => true, mouseSurface = canvas }) {
       this.canvas = canvas;
       this.world = world;
       this.onAction = onAction;
@@ -60,6 +61,7 @@
       this.getAimOrigin = getAimOrigin;
       this.screenToWorld = screenToWorld;
       this.getView = getView;
+      this.canInteract = canInteract;
       this.worldAim = null;
       this.mouseAim = null;
       this.device = 'keyboard';
@@ -70,6 +72,8 @@
       this.mouseLookX = 0;
       this.mouseLookY = 0;
       this.pointerButtons = 0;
+      this.mouseCapture = null;
+      this.pointerNeedsNeutral = false;
       this.gamepadCastAt = null;
       this.pointerRequested = false;
       this.pointerExitRequested = false;
@@ -94,7 +98,7 @@
         this.suspended = true;
         this.releasePointer();
       });
-      window.addEventListener('focus', () => { this.suspended = false; });
+      window.addEventListener('focus', () => this.resume());
       window.addEventListener('resize', () => { this.mouseAnchor = null; });
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) this.releasePointer();
@@ -103,7 +107,7 @@
       document.addEventListener('pointerlockerror', () => { this.pointerRequested = false; });
       canvas.addEventListener('focusout', () => this.releasePointer());
       canvas.addEventListener('pointerenter', event => {
-        if (event.pointerType !== 'touch' && !this.suspended && !document.hidden) {
+        if (event.pointerType !== 'touch' && this.enabled && !this.pointerNeedsNeutral) {
           this.mouseAnchor = this.pointerAnchor(event, this.canvas.getBoundingClientRect());
         }
       });
@@ -127,6 +131,10 @@
       return document.pointerLockElement === this.canvas;
     }
 
+    get enabled() {
+      return !this.suspended && !document.hidden && this.canInteract();
+    }
+
     get rodControl() {
       const phase = this.getPhase();
       return this.getView() === 'first' && rodPhases.has(phase)
@@ -139,7 +147,7 @@
       const locked = this.locked;
       const cancelled = this.pointerExitRequested;
       this.pointerExitRequested = false;
-      if (locked && (cancelled || this.getView() !== 'first' || this.suspended || document.hidden)) {
+      if (locked && (cancelled || this.getView() !== 'first' || !this.enabled)) {
         this.releasePointer();
         return;
       }
@@ -149,6 +157,9 @@
     }
 
     clearPointer() {
+      const capture = this.mouseCapture;
+      this.mouseCapture = null;
+      if (capture !== null && this.canvas.hasPointerCapture?.(capture)) this.canvas.releasePointerCapture(capture);
       this.mouseAnchor = null;
       this.pointerButtons = 0;
       this.mouseRodX = 0;
@@ -164,13 +175,16 @@
     }
 
     pointerDown(event) {
-      if (event.pointerType === 'touch' || this.suspended || document.hidden) return;
+      if (event.pointerType === 'touch' || !this.enabled) return;
+      this.pointerNeedsNeutral = false;
       if (event.button === 0) {
         this.canvas.focus({ preventScroll: true });
         this.mouseLookX = 0;
         this.mouseLookY = 0;
-        if (this.getView() === 'first' && !this.locked && event.isTrusted !== false && Number.isFinite(event.pointerId)) {
-          this.canvas.setPointerCapture?.(event.pointerId);
+        if (this.getView() === 'first' && !this.locked && event.isTrusted !== false && Number.isFinite(event.pointerId)
+          && this.canvas.setPointerCapture) {
+          this.canvas.setPointerCapture(event.pointerId);
+          this.mouseCapture = event.pointerId;
         }
       }
       this.pointerButtons = event.buttons;
@@ -184,7 +198,7 @@
         this.releasePointer();
         return;
       }
-      if (this.getView() !== 'first' || this.suspended || document.hidden || this.pointerRequested || !this.canvas.requestPointerLock) return;
+      if (this.getView() !== 'first' || !this.enabled || this.pointerRequested || !this.canvas.requestPointerLock) return;
       this.canvas.focus({ preventScroll: true });
       this.pointerRequested = true;
       this.pointerExitRequested = false;
@@ -196,7 +210,8 @@
     }
 
     pointerUp(event) {
-      if (event.pointerType === 'touch') return;
+      if (event.pointerType === 'touch' || !this.enabled || this.pointerNeedsNeutral) return;
+      if (event.pointerId === this.mouseCapture) this.mouseCapture = null;
       const releasedRod = Boolean(this.pointerButtons & 1) && !(event.buttons & 1);
       this.pointerButtons = event.buttons;
       if (releasedRod && !this.locked && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
@@ -205,7 +220,7 @@
     }
 
     mouseDown(event) {
-      if (this.suspended || document.hidden) return;
+      if (!this.enabled) return;
       if (this.getView() === 'first' && event.target === this.canvas && (event.button === 0 || event.button === 1)) {
         this.pointerButtons = event.buttons;
         this.mouseLookX = 0;
@@ -220,7 +235,7 @@
     }
 
     wheel(event) {
-      if (this.getView() !== 'first' || this.suspended || document.hidden || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (this.getView() !== 'first' || !this.enabled || event.ctrlKey || event.metaKey || event.altKey) return;
       const delta = event.deltaY || (event.shiftKey ? event.deltaX : 0);
       if (!Number.isFinite(delta) || delta === 0) return;
       const phase = this.getPhase();
@@ -273,7 +288,12 @@
     }
 
     pointerMove(event) {
-      if (event.pointerType === 'touch' || this.suspended || document.hidden) return;
+      if (event.pointerType === 'touch' || !this.enabled) return;
+      if (this.pointerNeedsNeutral) {
+        if (event.buttons) return;
+        this.pointerNeedsNeutral = false;
+        this.mouseAnchor = null;
+      }
       const bounds = this.canvas.getBoundingClientRect();
       if (bounds.width === 0 || bounds.height === 0) return;
       const point = this.pointerAnchor(event, bounds);
@@ -321,13 +341,14 @@
         return;
       }
       if (!controlKeys.has(event.code) || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!this.enabled) return;
       if (reelKeys.includes(event.code) && this.getView() !== 'first') return;
       if (event.target !== this.canvas && event.target?.closest?.(
         'button, a[href], input, select, textarea, summary, [contenteditable], [role="button"], [role="slider"], [role="dialog"]',
       )) return;
 
       event.preventDefault();
-      if (event.repeat || this.suspended || document.hidden) return;
+      if (event.repeat) return;
       this.device = 'keyboard';
       this.keys.add(event.code);
       if (event.code === 'Space' && this.options.toggleBrace) this.braceLatched = !this.braceLatched;
@@ -350,6 +371,15 @@
       this.stopFeedback();
     }
 
+    requireNeutral() {
+      this.pointerNeedsNeutral = true;
+      this.gamepadNeedsNeutral = true;
+    }
+
+    resume() {
+      this.suspended = false;
+    }
+
     stopFeedback() {
       if (performance.now() < this.rumbleEndAt) {
         try { this.actuator?.reset?.()?.catch(() => {}); } catch { /* An inactive page can reject reset. */ }
@@ -360,7 +390,7 @@
     }
 
     feedback(state, enabled = true) {
-      if (!enabled || !this.options.vibration || this.device !== 'gamepad' || this.suspended || document.hidden
+      if (!enabled || !this.options.vibration || this.device !== 'gamepad' || !this.enabled
         || state.phase !== 'fight' || !this.actuator?.playEffect) {
         this.stopFeedback();
         return;
@@ -470,7 +500,7 @@
     }
 
     consume(dt) {
-      if (this.suspended || document.hidden) return { ...idleInput };
+      if (!this.enabled) return { ...idleInput };
       if (this.hadPointerLock && !this.locked) {
         this.hadPointerLock = false;
         this.clear();
