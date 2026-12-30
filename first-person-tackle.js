@@ -614,7 +614,8 @@
     const strength = (view.clarity ?? 0.83) * Math.exp(-maxDepth * (view.submerged ? 0.4 : 1.75));
     if (strength < 0.075) return;
     context.save();
-    line(context, projectCable(view, wetLine), `rgba(196,225,212,${strength * 0.52})`, 0.9);
+    const opacity = view.submerged && state.phase === 'fight' ? .69 : .52;
+    line(context, projectCable(view, wetLine), `rgba(196,225,212,${strength * opacity})`, 0.9);
     if (fish && state.line.contact?.z < 0) drawContactReflection(context, view, wetLine, state.line.contact, strength);
     if (bobber || castRig) drawImmersedHook(context, state, view, hook, strength);
     context.restore();
@@ -1909,30 +1910,38 @@
     const cable = castRig ? naturalCastCable(tip, castRig, view)
       : fightingRig?.cable ?? fishingLine(state, view, tip, terminal, bobber, fish, lifted);
     const float = bobber ?? fightingRig?.float;
-    const path = view.submerged ? (float || castRig ? [] : cable) : clipCable(cable, waterLevel(float), false);
+    const submergedFallback = view.submerged && !view.sceneOwnsWetLine;
+    const path = submergedFallback ? (float || castRig ? [] : cable) : clipCable(cable, waterLevel(float), false);
     const surfaceCue = fish && state.phase === 'fight'
       ? lifted ? { ...lifted.fish, z: lifted.z } : (fish.air ?? 0) > 0.12 ? { ...fish, z: fish.air } : path.at(-1) ?? state.line.waterPoint : null;
     const contained = Boolean(lifted?.contained);
     const airCatch = lifted && !contained && state.phase === 'caught' && net?.kind === 'air';
     const lineFade = airCatch ? 1 - smooth((state.elapsed - (state.netFinish?.endedAt ?? state.elapsed) - 0.07) / 0.42) : readyTackle;
+    const clipAir = view.clipAboveWaterline;
+    const airView = clipAir && view.submerged ? { ...view, submerged: false, occluded: undefined } : view;
+    if (clipAir) {
+      context.save();
+      clipAir(context);
+    }
     if (path.length > 1 && lineFade > 0.01) {
       context.save();
       context.globalAlpha = lineFade;
       const tension = flight ? 0.34 : Math.max(lifted && !airCatch && !contained ? 0.36 : 0, state.line.ratio ?? state.line.tension ?? 0);
-      drawWorldLine(context, view, path, tension);
-      if (state.phase === 'fight') drawContactReflection(context, view, path, state.line.contact);
+      drawWorldLine(context, airView, path, tension);
+      if (state.phase === 'fight') drawContactReflection(context, airView, path, state.line.contact);
       context.restore();
     }
-    if (terminal && (!castRig || (!view.submerged && terminal.z >= 0))) {
+    if (terminal && (!clipAir || terminal.z >= 0) && (!castRig || (!airView.submerged && terminal.z >= 0))) {
       const bait = (flight || state.baited !== false && (baitAge >= .23 || view.reducedMotion)) ? state.bait ?? {} : null;
       context.save();
       context.globalAlpha *= readyTackle;
-      drawTerminalTackle(context, view, terminal, bait, castRig && floatPoint(castRig.float, -2.76));
+      drawTerminalTackle(context, airView, terminal, bait, castRig && floatPoint(castRig.float, -2.76));
       context.restore();
     }
-    if (castRig && !view.submerged) drawFloatStem(context, castRig.float, view, false, true);
-    if (float && !view.submerged) drawFloat(context, float, state, view);
-    if (fish && !airCatch && !contained) drawFightFish(context, fish, state, view, net, lifted);
+    if (castRig && !airView.submerged) drawFloatStem(context, castRig.float, airView, false, true);
+    if (float && !airView.submerged) drawFloat(context, float, state, airView);
+    if (fish && !airCatch && !contained) drawFightFish(context, fish, state, airView, net, lifted);
+    if (clipAir) context.restore();
     if (state.phase === 'fallen' && !view.submerged) drawWaterOverlay(context, state, view);
     else {
       const pose = referencePose(state, view, net, tip, swim);

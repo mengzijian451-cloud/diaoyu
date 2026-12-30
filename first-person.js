@@ -3241,7 +3241,7 @@
       drawSuspendedSilt(ctx, view.silt, view);
       if (!options.survey) globalThis.FishingFirstPersonTackle?.drawBaitCloud?.(ctx, state, view);
       this.drawWaterLife(options.population, activeFish, view);
-      if (!options.survey && state.phase !== 'fight') globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, view);
+      if (!options.survey) globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, view);
     }
 
     drawUnderwaterAir(state, view) {
@@ -3369,6 +3369,8 @@
         aim, preview, looking, rodControl, showGuide, gait, tracking: options.tracking, lookSwing: options.lookSwing,
         swimStroke: this.swimStroke, swimEffort: this.swimEffort, tackleVisual: this.tackleVisual,
         world, afloat: afloat || submerged, submerged, sceneOwnsFightFish: Boolean(activeFish),
+        sceneOwnsWetLine: submerged || Boolean(waterline),
+        clipAboveWaterline: waterline ? context => clipAtWaterline(context, waterline, width, 0) : undefined,
         clarity: this.climate.clarity, silt,
         transmission: silt.length ? (fish, z) => siltTransmission(silt, camera, fish, z) : undefined,
       });

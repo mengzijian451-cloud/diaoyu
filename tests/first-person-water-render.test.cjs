@@ -33,12 +33,34 @@ test('过水线时共用实际镜头与持竿层，分别从水面两侧绘制�
     drawUnderwaterAir() {},
   });
   const previous = globalThis.FishingFirstPersonTackle;
-  globalThis.FishingFirstPersonTackle = { draw(_ctx, _state, view) { calls.push(['hands', view.camera.z]); } };
+  globalThis.FishingFirstPersonTackle = { draw(_ctx, _state, view) {
+    assert.ok(view.sceneOwnsWetLine && typeof view.clipAboveWaterline === 'function');
+    calls.push(['hands', view.camera.z]);
+  } };
   try {
     renderer.render({ player, scenario: 'shore', phase: 'ready' }, { time: 3, reducedMotion: true });
     assert.deepEqual(calls, [['water', -.28], ['air', .28], ['hands', 0]]);
     assert.equal(renderer.waterline.wet, .5);
     assert.equal(player.canBreathe, false);
+  } finally {
+    globalThis.FishingFirstPersonTackle = previous;
+  }
+});
+
+test('潜水视图在搏鱼时也交给场景绘制水下钓线', () => {
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    context: {}, climate: { cloud: .7 }, scenery: { ripples: [] },
+    paintUnderwaterPlane() {}, drawWaterLife() {},
+  });
+  const previous = globalThis.FishingFirstPersonTackle;
+  const state = { phase: 'fight' };
+  const view = { time: 1, silt: [], submerged: true };
+  const drawn = [];
+  globalThis.FishingFirstPersonTackle = { drawSubsurfaceLine(_ctx, state, view) { drawn.push([state, view]); } };
+  try {
+    renderer.renderBelow(state, {}, view);
+    renderer.renderBelow(state, { survey: true }, view);
+    assert.deepEqual(drawn, [[state, view]]);
   } finally {
     globalThis.FishingFirstPersonTackle = previous;
   }

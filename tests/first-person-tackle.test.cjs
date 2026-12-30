@@ -33,14 +33,19 @@ function viewAt(yaw, pitch, eyeZ = 44, viewport = {}) {
 
 function strokesInFrame(state, view, render = draw) {
   const strokes = [];
+  const clipStack = [];
+  let clippedAbove = false;
   let path;
   const context = new Proxy({
     globalAlpha: 1,
+    save() { clipStack.push(clippedAbove); },
+    restore() { clippedAbove = clipStack.pop(); },
+    markAboveWaterline() { clippedAbove = true; },
     beginPath() { path = []; },
     moveTo(x, y) { path.push({ x, y }); },
     lineTo(x, y) { path.push({ x, y }); },
     createLinearGradient() { return { addColorStop() {} }; },
-    stroke() { strokes.push({ color: this.strokeStyle, path }); },
+    stroke() { strokes.push({ color: this.strokeStyle, path, ...(clippedAbove ? { clippedAbove } : {}) }); },
   }, {
     get(target, key) { return target[key] ?? (() => {}); },
   });
@@ -405,6 +410,36 @@ test('潜水时全浸没鱼线从真实竿梢到鱼，水面不需要伪造入�
   assert.ok(Math.hypot(curve[0].x - start.x, curve[0].y - start.y) < 0.01);
   assert.ok(Math.hypot(curve.at(-1).x - finish.x, curve.at(-1).y - finish.y) < 0.01);
   assert.equal(lineInFrame({ ...state, phase: 'ready' }, camera), undefined);
+});
+
+test('水线共视时固定线和有漂遛鱼线各接同一入水点，竿柄留在主视角', () => {
+  const camera = { ...viewAt(0, -.08, -.24), afloat: true, submerged: true, sceneOwnsWetLine: true };
+  const mixed = { ...camera, clipAboveWaterline: ctx => ctx.markAboveWaterline() };
+  const fish = { x: 301, y: 341, depth: .65 };
+  const tip = { x: 237, y: 323, z: 7 };
+  const state = { ...readyState(0), phase: 'fight', elapsed: 6, fish,
+    player: { ...player, waterMode: 'dive', equipped: true, swimGrip: 'fight' },
+    rod: { yaw: 0, tip }, line: { length: 80, ratio: .6, slackLength: 0 } };
+  const mouth = { x: fish.x, y: fish.y, z: -23 * fish.depth };
+  const withFloat = { ...state, mode: 'pond', bobber: { x: 279, y: 335, immersion: .31, biteAction: { mouth } },
+    hookSet: { seatedAt: 5.3, mount: { spacing: 20 } } };
+  const lineOf = (strokes, color) => strokes.find(stroke => stroke.color?.startsWith(color));
+  const close = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < .01;
+  for (const rig of [state, withFloat]) {
+    const top = strokesInFrame(rig, mixed);
+    const dry = lineOf(top, '#eee8c9d9');
+    const wet = lineOf(strokesInFrame(rig, camera, drawSubsurfaceLine), 'rgba(196,225,212,');
+    assert.ok(dry.clippedAbove);
+    assert.equal(lineOf(top, '#172824').clippedAbove, undefined);
+    assert.ok(close(dry.path[0], camera.project(tip.x, tip.y, tip.z)));
+    assert.ok(close(dry.path.at(-1), wet.path[0]));
+    assert.ok(close(wet.path.at(-1), camera.project(mouth.x, mouth.y, mouth.z)));
+
+    const full = { ...rig, rod: { ...rig.rod, tip: { ...tip, z: -7 } } };
+    const underwater = { ...viewAt(0, -.08, -13), afloat: true, submerged: true, sceneOwnsWetLine: true };
+    assert.equal(lineInFrame(full, underwater), undefined);
+    assert.ok(lineOf(strokesInFrame(full, underwater, drawSubsurfaceLine), 'rgba(196,225,212,')?.path.length > 2);
+  }
 });
 
 test('同一个受力竿尖连着鱼线，快调竿的弧度更多集中在竿梢', () => {
