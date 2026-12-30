@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 require('../pond-audio.js');
-const { SpatialAudio, bearing, hearingCutoff, shoreSource, weatherSound } = FishingPondAudio;
+const { SpatialAudio, bearing, earImmersion, hearingCutoff, shoreSource, weatherSound } = FishingPondAudio;
 
 test('原地转身翻转同一水声的左右方位，远离水岸会减小响度', () => {
   const listener = { x: 100, y: 100 };
@@ -41,6 +41,90 @@ test('岸风音量随遮挡变化并指向上风侧，下潜能减弱同一片�
   const submerged = weatherSound(drizzle, .6, ear, 0, true);
   assert.ok(dryEar.rainGain > submerged.rainGain && submerged.rainGain > 0);
   assert.equal(weatherSound({ id: 'clear' }, 1, ear, 0, false).rainGain, 0);
+});
+
+test('耳部浸水时高频、雨风与水底声随眼高连续改变', () => {
+  const audio = new SpatialAudio();
+  const meter = () => ({ values: [], setTargetAtTime(value) { this.values.push(value); } });
+  const signal = () => ({ gain: meter(), pan: meter(), level: 1 });
+  const world = { id: 'pond', condition: { id: 'drizzle', rain: .62, windX: .6 },
+    sample: () => ({ windExposure: .7, current: { x: .2, y: .3 } }) };
+  Object.assign(audio, {
+    active: true, context: { state: 'running', currentTime: 0 }, filter: { frequency: meter() },
+    wind: signal(), water: signal(), line: signal(), oneShot() {}, startVoice: signal,
+  });
+  const player = { x: 20, y: 35, waterMode: 'dive', swimGrip: 'free', canBreathe: false };
+  const state = { player, elapsed: 4, phase: 'ready', events: [], line: {} };
+  const heights = [.16, .03, -.02, -.08, -.22];
+  for (const height of heights) {
+    player.eyeOffsetM = height;
+    audio.update(state, world, 0, .1);
+  }
+  assert.deepEqual(audio.filter.frequency.values, heights.map(hearingCutoff));
+  assert.ok(audio.underwater.gain.values[0] > 0);
+  for (const values of [audio.wind.gain.values, audio.rain.gain.values, audio.water.gain.values]) {
+    assert.equal(values.length, heights.length);
+    assert.ok(values.every((value, i) => i === 0 || value < values[i - 1]));
+  }
+  assert.ok(audio.underwater.gain.values.every((value, i, values) => i === 0 || value > values[i - 1]));
+  assert.ok(earImmersion(0) > 0 && earImmersion(0) < 1);
+});
+
+test('完整潜入只响一次气泡，口鼻打开后才有水声和吸气', () => {
+  const audio = new SpatialAudio();
+  const sounds = [];
+  const world = {};
+  Object.assign(audio, { active: true, world, mixIn: 10, context: { state: 'running' }, line: {},
+    oneShot(name, point, player, yaw, strength) { sounds.push({ name, point, strength }); } });
+  const player = { x: 25, y: 30, waterMode: 'swim', swimGrip: 'free', breathMax: 15 };
+  const state = { player, elapsed: 5, phase: 'ready', events: [], line: {} };
+  const step = (eyeOffsetM, canBreathe, breathSeconds, swimVZ = 0) => {
+    Object.assign(player, { eyeOffsetM, canBreathe, breathSeconds, swimVZ });
+    state.elapsed += .08;
+    audio.update(state, world, 0, .08);
+  };
+
+  step(.19, true, 15);
+  step(.025, false, 14.9, -.42);
+  step(-.12, false, 14.8, -.67);
+  step(-.06, false, 14.7);
+  step(-.11, false, 14.6);
+  step(.025, false, 13.4, .30);
+  step(-.13, false, 13.2, -.35);
+  step(.03, false, 5.0, .42);
+  assert.deepEqual(sounds.map(({ name }) => name), ['diveBubble']);
+  step(.06, true, 5.4, .32);
+  step(.17, true, 6.1, .14);
+  assert.deepEqual(sounds.map(({ name }) => name), ['diveBubble', 'surfaceWater', 'breath']);
+  assert.equal(sounds[1].point, player);
+  const recovering = sounds[2].strength;
+
+  step(.04, false, 14.6);
+  step(.06, true, 14.7);
+  assert.deepEqual(sounds.map(({ name }) => name), ['diveBubble', 'surfaceWater', 'breath', 'breath']);
+  assert.ok(sounds[3].strength < recovering);
+
+  step(-.17, false, 12, -.4);
+  audio.setActive(false);
+  audio.setActive(true);
+  step(.16, true, 12.4);
+  assert.deepEqual(sounds.map(({ name }) => name), ['diveBubble', 'surfaceWater', 'breath', 'breath', 'diveBubble']);
+});
+
+test('自由划水左右手轮换，耳部半浸时拍水和气泡平滑衔接', () => {
+  const audio = new SpatialAudio();
+  const heard = [];
+  audio.oneShot = (name, point, player, yaw, level) => heard.push({ name, pan: bearing(point, player, yaw).pan, level });
+  const player = { x: 20, y: 30, waterMode: 'swim', swimGrip: 'free', swimStroke: 0, swimVX: 2, swimVY: 0 };
+  audio.playSwimStroke(player, 0, 12, 0);
+  assert.deepEqual(heard, []);
+  player.swimStroke = 1;
+  audio.playSwimStroke(player, 0, 9.5, 0);
+  audio.playSwimStroke(player, 0, 9.5, .55);
+  assert.deepEqual(heard.map(({ name }) => name), ['stroke', 'stroke', 'bubble']);
+  assert.ok(heard[0].pan > .15 && heard[1].pan < -.15);
+  assert.equal(heard[1].pan, heard[2].pan);
+  assert.equal(heard[1].level + heard[2].level, heard[0].level);
 });
 
 test('溅水声使用实际接触点，每次只响一次，重新开启声音不会补放旧水声', () => {

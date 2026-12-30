@@ -3,7 +3,46 @@ const { test } = require('node:test');
 
 require('../first-person.js');
 require('../fish-mesh.js');
-const { Renderer, makeCamera, project } = globalThis.FishingFirstPerson;
+const { Renderer, makeCamera, project, nearWaterline } = globalThis.FishingFirstPerson;
+
+test('近水线从屏幕两端连续扫过，低动态模式只去掉水纹起伏', () => {
+  const height = 844;
+  const cameraAt = (z, pitch = 0) => makeCamera(390, height, 520, 210, z, 0, pitch);
+  const frames = [-1.2, -.6, 0, .6, 1.2].map(z => nearWaterline(cameraAt(z), 2, .4, true));
+  assert.equal(frames[2].wet, .5);
+  assert.ok(frames.every((line, i) => !i || line.wet < frames[i - 1].wet));
+  assert.ok(frames.every(line => line.points.every(point => point.y === line.center)));
+  assert.ok(nearWaterline(cameraAt(0, -.2), 2, .4, true).wet > .5);
+  assert.ok(nearWaterline(cameraAt(0, .2), 2, .4, true).wet < .5);
+  assert.ok(nearWaterline(cameraAt(0), 2, .4, false).max > height / 2);
+  assert.equal(nearWaterline(cameraAt(3), 2, .4, false), null);
+  assert.equal(nearWaterline(cameraAt(-3), 2, .4, false), null);
+});
+
+test('过水线时共用实际镜头与持竿层，分别从水面两侧绘制场景', () => {
+  const calls = [];
+  const player = { x: 4, y: 4, waterMode: 'dive', eyeOffsetM: 0, canBreathe: false };
+  const world = { suggestedCast: { shore: { x: 80, y: 4 } }, sample: () => ({ wet: true, depth: 1.4 }) };
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    world, canvas: { getBoundingClientRect: () => ({ width: 390, height: 844 }) }, climate: {},
+    context: { save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, clip() {} },
+    refreshCondition() {}, updateShoreArt() {}, resize() {},
+    updateFooting() { this.lastActor = player; return { dt: 1 / 60, bob: 0 }; },
+    renderBelow(_state, _options, view) { calls.push(['water', view.camera.z]); },
+    renderAbove(_state, _options, view) { calls.push(['air', view.camera.z]); },
+    drawUnderwaterAir() {},
+  });
+  const previous = globalThis.FishingFirstPersonTackle;
+  globalThis.FishingFirstPersonTackle = { draw(_ctx, _state, view) { calls.push(['hands', view.camera.z]); } };
+  try {
+    renderer.render({ player, scenario: 'shore', phase: 'ready' }, { time: 3, reducedMotion: true });
+    assert.deepEqual(calls, [['water', -.28], ['air', .28], ['hands', 0]]);
+    assert.equal(renderer.waterline.wet, .5);
+    assert.equal(player.canBreathe, false);
+  } finally {
+    globalThis.FishingFirstPersonTackle = previous;
+  }
+});
 
 function setup() {
   const renderer = Object.create(Renderer.prototype);

@@ -100,9 +100,13 @@
     return unproject(view, { x, y }, Math.max(27, cameraDepth(camera, tip)));
   }
 
-  function visibleTip(state, view) {
+  function visibleTip(state, view, floating = Number(Boolean(view.afloat))) {
     const { tip } = state.rod;
-    if (state.phase === 'ready') return view.afloat ? tip : heldTip(tip, view);
+    if (state.phase === 'ready') {
+      if (floating === 1) return tip;
+      const held = heldTip(tip, view);
+      return floating > 0 ? pointBetween(held, tip, floating) : held;
+    }
     if (!state.rod.flex && ['waiting', 'bite'].includes(state.phase) && state.bobber?.immersion != null) {
       const load = state.bobber.immersion * (state.bobber.lineTautness ?? 0);
       return { ...tip, z: tip.z - load * 1.75 };
@@ -993,11 +997,12 @@
       y: grip.y + (local.x * Math.sin(angle) + local.y * Math.cos(angle)) * size, z: 0 };
   }
 
-  function referencePose(state, view, net, tip) {
+  function referencePose(state, view, net, tip, swim) {
     const { width, height, time, reducedMotion } = view;
     const { player } = state;
     const size = clamp(Math.min(width / 870, height / 430), 0.48, 1.7);
-    const walk = reducedMotion || view.afloat ? 0 : clamp((player.walkSpeed ?? 0) / 72, 0, 1);
+    const floating = swim?.floating ?? Number(Boolean(view.afloat));
+    const walk = reducedMotion ? 0 : clamp((player.walkSpeed ?? 0) / 72, 0, 1) * (1 - floating);
     const gait = (player.stepDistance ?? time * 30) * tau / 28;
     const stepSide = Math.sin(gait) * walk * (player.wet ? 3.6 : 5);
     const stepHeight = Math.cos(gait * 2) * walk * 3;
@@ -1018,15 +1023,16 @@
     const singleHanded = net?.weight ?? 0;
     const turnX = reducedMotion ? 0 : clamp((view.lookSwing?.x ?? 0) * 64, -12, 12);
     const turnY = reducedMotion ? 0 : clamp((view.lookSwing?.y ?? 0) * 44, -8, 8);
-    const effort = view.afloat ? view.swimEffort ?? 0 : 0;
-    const linePull = view.afloat && state.phase === 'fight' ? clamp(state.line.ratio ?? 0, 0, 1.2) : 0;
+    const effort = (view.swimEffort ?? 0) * floating * (swim?.strength ?? 1);
+    const linePull = floating > 0 && state.phase === 'fight' ? clamp(state.line.ratio ?? 0, 0, 1.2) : 0;
     const wetStroke = reducedMotion ? 0 : Math.sin((view.swimStroke ?? 0) * tau) * effort;
-    const rodBearing = view.afloat ? Math.sin((state.rod.yaw ?? view.camera.yaw) - view.camera.yaw) : 0;
-    const carryX = view.afloat ? 0.035 + rodBearing * (0.025 + linePull * 0.019) : 0;
+    const rodBearing = Math.sin((state.rod.yaw ?? view.camera.yaw) - view.camera.yaw);
+    const carryX = (0.035 + rodBearing * (0.025 + linePull * 0.019)) * floating;
+    const carryY = 0.91 - linePull * 0.051 + (1 - (swim?.strength ?? 1)) * 0.045;
     const grip = {
       x: width * (0.70 + carryX) + (stepSide + turnX + wetStroke * 7 + loading * (sideCast ? 40 : 31)
         - follow * (sideCast ? 52 : 36) + brace * 9 + load * 5 + singleHanded * 9) * size,
-      y: height * (view.afloat ? 0.91 - linePull * 0.051 : 0.81) + (stepHeight - turnY + wetStroke * 5 + loading * (sideCast ? 6 : 17)
+      y: height * mix(0.81, carryY, floating) + (stepHeight - turnY + wetStroke * 5 + loading * (sideCast ? 6 : 17)
         - follow * (sideCast ? 7 : 34) + brace * 12 - raise * 17 - singleHanded * 6) * size,
     };
     const curve = rodPoints(state, view, grip, tip);
@@ -1608,32 +1614,64 @@
     return { age, oldGrip };
   }
 
-  function drawSwimmingHands(context, state, view, sides, release) {
-    const { width, height, time, reducedMotion, submerged } = view;
-    if (state.player.waterMode === 'sinking' && !release) return;
+  function swimmingPose(player, view) {
+    const target = Number(Boolean(view.afloat));
+    const propulsion = Number(player.waterMode !== 'sinking');
+    const visual = view.tackleVisual;
+    const last = visual?.swim;
+    const time = view.poseTime ?? view.time ?? 0;
+    const dt = last ? time - last.time : Infinity;
+    const transition = !view.reducedMotion && Number.isFinite(dt) && dt >= 0;
+    const step = Math.min(dt, .045);
+    const result = {
+      time,
+      floating: transition ? mix(last.floating, target, 1 - Math.exp(-step * 10)) : target,
+      strength: transition ? mix(last.strength, propulsion, 1 - Math.exp(-step * 6.5)) : propulsion,
+      immersion: smooth((2 - view.camera.z) / 12),
+      pitch: view.reducedMotion ? 0 : clamp((player.swimVZ ?? 0) / 1.25, -1, 1),
+    };
+    if (Math.abs(result.floating - target) < .002) result.floating = target;
+    if (Math.abs(result.strength - propulsion) < .002) result.strength = propulsion;
+    if (visual) visual.swim = result;
+    return result;
+  }
+
+  function drawSwimmingHands(context, state, view, carried, release, swim) {
+    const { width, height, time, reducedMotion } = view;
+    const { floating, strength, immersion, pitch } = swim;
+    if (strength <= .002 && !release) return;
     const effort = view.swimEffort ?? clamp(Math.hypot(state.player.swimVX ?? 0, state.player.swimVY ?? 0) / 43, 0, 1);
-    const size = clamp(Math.min(width / 970, height / 480), 0.47, 1.35);
+    const strokeSize = clamp(Math.min(width / 970, height / 480), 0.47, 1.35);
+    const standingSize = clamp(width / 1050, .40, 1.18);
+    const size = mix(standingSize, strokeSize, floating);
     const cycle = view.swimStroke ?? (time * 1.25) % 1;
-    for (const side of sides) {
+    const stride = reducedMotion || carried ? 0 : clamp((state.player.walkSpeed ?? 0) / 75, 0, 1);
+    const swing = Math.sin((state.player.stepDistance ?? 0) * .23);
+    for (const side of carried ? [-1] : [-1, 1]) {
       const phase = reducedMotion ? 0.14 : (cycle + (side > 0 ? 0.5 : 0)) % 1;
       const reach = smooth(phase / 0.26) * (1 - smooth((phase - 0.26) / 0.43));
       const sweep = smooth((phase - 0.21) / 0.34) * (1 - smooth((phase - 0.55) / 0.38));
-      const force = (0.49 + effort * 0.51) * (reducedMotion ? 0.63 : 1);
-      let hand = {
-        x: width * (0.5 + side * (0.24 - reach * 0.067 + sweep * 0.078)),
-        y: height + 17 * size - (reach * (submerged ? 124 : 99) + sweep * 36) * force * size,
+      const force = (0.49 + effort * 0.51) * strength * (reducedMotion ? 0.63 : 1);
+      const standing = { x: width * (.5 + side * .22), y: height + 18 - Math.max(0, swing * side) * stride * 54, z: 0 };
+      const paddling = {
+        x: width * (0.5 + side * (0.24 - reach * (0.067 + immersion * .025) + sweep * (0.078 + immersion * .016))),
+        y: height + 17 * size - (reach * (99 + immersion * 25 + pitch * 18) + sweep * 36) * force * size,
         z: 0,
       };
-      let angle = side * (0.37 - reach * 0.48 + sweep * 0.40);
+      let hand = pointBetween(standing, paddling, floating);
+      let angle = side * mix(.40, .37 - reach * (.48 + immersion * .16 + pitch * .23) + sweep * .40, floating);
+      let open = mix(.31, .68 + reach * .32, floating);
       if (side > 0 && release && release.age < 0.27 && !reducedMotion) {
         const { oldGrip, age } = release;
         const releaseHand = { x: width * (oldGrip?.u ?? 0.74) + age * 32, y: height * (oldGrip?.v ?? 0.88) + age * 48, z: 0 };
-        hand = pointBetween(releaseHand, hand, smooth(age / 0.27));
-        angle = mix(-0.55, angle, smooth(age / 0.27));
+        const away = smooth(age / 0.27);
+        hand = pointBetween(releaseHand, hand, away);
+        angle = mix(-0.55, angle, away);
+        open = mix(.32 + .68 * smooth(age / .12), open, away);
       }
       if (hand.y >= height + 6 * size) continue;
       drawSleeve(context, hand, size, width, height, side);
-      drawPaddleHand(context, hand, size * 0.96, side, angle, 0.68 + reach * 0.32);
+      drawPaddleHand(context, hand, size * 0.96, side, angle, open);
     }
   }
 
@@ -1819,15 +1857,14 @@
     }
 
     const release = drawDroppedRod(context, state, view);
-    if (view.afloat) {
-      const active = ['casting', 'waiting', 'bite', 'fight'].includes(state.phase);
-      const carried = state.player.equipped !== false && (state.player.swimGrip
-        ? state.player.swimGrip !== 'free' : state.player.equipped === true || active);
-      drawSwimmingHands(context, state, view, carried ? [-1] : [-1, 1], release);
-      if (!carried || !state.rod?.tip) {
-        context.restore();
-        return;
-      }
+    const swim = swimmingPose(state.player, view);
+    const active = ['casting', 'waiting', 'bite', 'fight'].includes(state.phase);
+    const carried = state.player.equipped !== false && (state.player.swimGrip
+      ? state.player.swimGrip !== 'free' : state.player.equipped === true || active);
+    if (swim.floating > 0) drawSwimmingHands(context, state, view, carried, release, swim);
+    if (view.afloat && !carried) {
+      context.restore();
+      return;
     }
     if (!state.rod?.tip) {
       context.restore();
@@ -1837,7 +1874,7 @@
     if (state.player.equipped === false) {
       const { width, height, reducedMotion } = view;
       const stride = clamp((state.player.walkSpeed ?? 0) / 75, 0, 1);
-      if (stride > .07 && !reducedMotion) {
+      if (!swim.floating && stride > .07 && !reducedMotion) {
         const swing = Math.sin((state.player.stepDistance ?? 0) * .23);
         const side = swing > 0 ? 1 : -1;
         const hand = { x: width * (.5 + side * .22), y: height + 18 - Math.abs(swing) * stride * 54 };
@@ -1852,8 +1889,9 @@
 
     const net = view.afloat ? null : netFrame(state, view);
     state = netRodPose(state, net);
-    const tip = visibleTip(state, view);
-    let hanging = state.castMotion || state.phase === 'ready' && !view.afloat ? hangingTackle(view, tip) : null;
+    const tip = visibleTip(state, view, swim.floating);
+    const readyTackle = state.phase === 'ready' ? 1 - smooth(swim.floating) : 1;
+    let hanging = state.castMotion || state.phase === 'ready' && readyTackle > .01 ? hangingTackle(view, tip) : null;
     const baitAge = state.baitMountedAt == null ? Infinity : state.elapsed - state.baitMountedAt;
     const reach = !view.reducedMotion && !state.castMotion && hanging && baitAge >= 0 && baitAge < .60
       ? smooth(baitAge / .20) * (1 - smooth((baitAge - .36) / .24)) : 0;
@@ -1876,7 +1914,7 @@
       ? lifted ? { ...lifted.fish, z: lifted.z } : (fish.air ?? 0) > 0.12 ? { ...fish, z: fish.air } : path.at(-1) ?? state.line.waterPoint : null;
     const contained = Boolean(lifted?.contained);
     const airCatch = lifted && !contained && state.phase === 'caught' && net?.kind === 'air';
-    const lineFade = airCatch ? 1 - smooth((state.elapsed - (state.netFinish?.endedAt ?? state.elapsed) - 0.07) / 0.42) : 1;
+    const lineFade = airCatch ? 1 - smooth((state.elapsed - (state.netFinish?.endedAt ?? state.elapsed) - 0.07) / 0.42) : readyTackle;
     if (path.length > 1 && lineFade > 0.01) {
       context.save();
       context.globalAlpha = lineFade;
@@ -1887,14 +1925,17 @@
     }
     if (terminal && (!castRig || (!view.submerged && terminal.z >= 0))) {
       const bait = (flight || state.baited !== false && (baitAge >= .23 || view.reducedMotion)) ? state.bait ?? {} : null;
+      context.save();
+      context.globalAlpha *= readyTackle;
       drawTerminalTackle(context, view, terminal, bait, castRig && floatPoint(castRig.float, -2.76));
+      context.restore();
     }
     if (castRig && !view.submerged) drawFloatStem(context, castRig.float, view, false, true);
     if (float && !view.submerged) drawFloat(context, float, state, view);
     if (fish && !airCatch && !contained) drawFightFish(context, fish, state, view, net, lifted);
     if (state.phase === 'fallen' && !view.submerged) drawWaterOverlay(context, state, view);
     else {
-      const pose = referencePose(state, view, net, tip);
+      const pose = referencePose(state, view, net, tip, swim);
       if (view.tackleVisual) {
         view.tackleVisual.heldGrip = { world: unproject(view, pose.grip, 17), u: pose.grip.x / view.width,
           v: pose.grip.y / view.height, elapsed: state.elapsed };

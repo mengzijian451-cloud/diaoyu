@@ -2,6 +2,7 @@
   'use strict';
 
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+  const mix = (a, b, amount) => a + (b - a) * amount;
   const preferenceKey = 'diao-tu-field-audio-v1';
   const unitsPerMeter = 25;
 
@@ -13,21 +14,29 @@
     return { pan: pan * 0.88, attenuation: 1 / (1 + distance * 0.21), distance };
   }
 
-  function hearingCutoff(eyeLevel) {
-    const underwater = clamp((0.06 - eyeLevel) / 0.24, 0, 1);
-    return 7500 * (430 / 7500) ** underwater;
+  function earImmersion(eyeLevel) {
+    const wet = clamp((0.065 - eyeLevel) / 0.21, 0, 1);
+    return wet * wet * (3 - 2 * wet);
   }
 
-  function weatherSound(condition, exposure, listener, yaw, underwater, fallback = 1) {
+  function listeningHeight(player) {
+    return Number.isFinite(player.eyeOffsetM) ? player.eyeOffsetM : player.submerged ? -.20 : 1.6;
+  }
+
+  function hearingCutoff(eyeLevel) {
+    return 7500 * (430 / 7500) ** earImmersion(eyeLevel);
+  }
+
+  function weatherSound(condition, exposure, listener, yaw, underwater = 0, fallback = 1) {
     const amount = clamp(condition?.windStrength ?? 0, 0, 1);
     const rain = clamp(condition?.rain ?? 0, 0, 1);
     const variable = condition && condition.id !== 'clear';
     const source = { x: listener.x - (condition?.windX ?? 0) * 75, y: listener.y - (condition?.windY ?? 0) * 75 };
     const shelter = 0.35 + clamp(exposure ?? 1, 0, 1) * 0.65;
     return {
-      windGain: (variable ? 1 + amount * 1.65 * shelter : fallback) * (underwater ? .27 : 1),
-      windPan: variable ? bearing(source, listener, yaw).pan * (underwater ? .20 : .58) : 0,
-      rainGain: rain * (underwater ? .24 : .58 + shelter * .48),
+      windGain: (variable ? 1 + amount * 1.65 * shelter : fallback) * mix(1, .27, underwater),
+      windPan: variable ? bearing(source, listener, yaw).pan * mix(.58, .20, underwater) : 0,
+      rainGain: rain * mix(.58 + shelter * .48, .24, underwater),
     };
   }
 
@@ -48,6 +57,7 @@
   const voices = {
     wind: { seconds: 5.8, high: 370, low: 52, wash: true, level: 0.055 },
     lap: { seconds: 4.1, high: 980, low: 125, wash: true, level: 0.095 },
+    underwater: { seconds: 3.8, high: 390, low: 46, wash: true, level: 0.070 },
     rain: { seconds: 4.7, high: 5200, low: 580, wash: true, grains: 41, level: 0.21 },
     strain: { seconds: 1.35, high: 1500, low: 570, wash: true, level: 0.11 },
     spool: { seconds: 0.71, high: 2900, low: 530, wash: true, grains: 17, level: 0.18 },
@@ -60,6 +70,8 @@
     muddyWade: { seconds: 0.40, high: 1380, low: 224, grains: 7, tail: 1.45, drops: [302, 3, 0.10], level: 0.40 },
     stroke: { seconds: 0.46, high: 1850, low: 410, grains: 8, tail: 1.5, drops: [510, 3, 0.07], level: 0.26 },
     bubble: { seconds: 0.54, high: 850, low: 115, grains: 12, tail: 1.1, drops: [330, 5, 0.12], level: 0.21 },
+    diveBubble: { seconds: 0.40, high: 730, low: 98, grains: 9, attack: 0.12, tail: 1.6, drops: [295, 5, 0.18], level: 0.28 },
+    surfaceWater: { seconds: 0.33, high: 2350, low: 430, grains: 4, tail: 1.65, drops: [595, 4, 0.09], level: 0.23 },
     swing: { seconds: 0.28, high: 2400, low: 420, attack: 0.23, level: 0.22 },
     land: { seconds: 0.40, high: 2600, low: 260, grains: 9, tail: 1.4, drops: [620, 3, 0.17], level: 0.41 },
     nibble: { seconds: 0.12, high: 3800, low: 1380, tail: 2.8, drops: [880, 1, 0.12], level: 0.24 },
@@ -174,6 +186,7 @@
       this.buffers = new Map();
       this.heardSurfaceImpacts = new WeakMap();
       this.strokeDistance = 0;
+      this.strokeSide = -1;
       this.reelDistance = 0;
       this.contactTravel = 0;
       this.contactAt = -Infinity;
@@ -212,6 +225,7 @@
 
     setActive(active) {
       this.active = Boolean(active);
+      if (!this.active) this.listenerActive = false;
       if (this.active && this.context && this.isEnabled) this.unlock();
       else this.applyState();
     }
@@ -246,12 +260,12 @@
       return { gain: gain.gain, pan: panner?.pan, level: settings.level };
     }
 
-    oneShot(name, point, player, yaw, strength = 1) {
+    oneShot(name, point, player, yaw, strength = 1, rate = 1) {
       const item = bearing(point ?? player, player, yaw);
-      this.startVoice(name, false, strength * item.attenuation, item.pan, 0.87 + Math.random() * 0.24);
+      this.startVoice(name, false, strength * item.attenuation, item.pan, (0.87 + Math.random() * 0.24) * rate);
     }
 
-    playWildlife(state, world, yaw, dt) {
+    playWildlife(state, world, yaw, dt, underwater) {
       if (world.id !== 'pond' || state.mode !== 'pond') return;
       const cue = fieldCalls[world.daypart?.id];
       if (!cue) return;
@@ -272,7 +286,7 @@
       const offset = insects ? 0 : 35 / Math.max(1, Math.hypot(awayX, awayY));
       const emitter = { x: bank.x + awayX * offset, y: bank.y + awayY * offset };
       const rain = world.condition?.rain ?? 0;
-      const waterDamping = player.submerged ? .09 : 1;
+      const waterDamping = mix(1, .09, underwater);
       const fightDamping = state.phase === 'fight' ? .62 : 1;
       this.oneShot(cue.voice, emitter, player, yaw, cue.level * (1 - rain * .63) * waterDamping * fightDamping);
     }
@@ -322,15 +336,35 @@
       this.contactTravel = 0;
       const passing = clamp(slip / 1.6, 0, 1);
       const depth = Math.max(0, -contact.z / 23);
-      const throughSurface = player.submerged ? 1 : 1 / (1 + depth * 1.7);
+      const throughSurface = mix(1 / (1 + depth * 1.7), 1, earImmersion(listeningHeight(player)));
       const strength = (.13 + .67 * load) * (.49 + .51 * passing) * throughSurface;
       this.oneShot(contactVoices[contact.kind] ?? contactVoices.reed, contact, player, yaw, strength);
+    }
+
+    playSwimStroke(player, yaw, moved, underwater) {
+      const power = player.swimStroke ?? 0;
+      if (power <= 0.05 || player.waterMode === 'sinking') {
+        this.strokeDistance = 0;
+        return;
+      }
+      const twoHands = player.swimGrip === 'free';
+      const strokeLength = twoHands ? 9.5 : 11.5;
+      this.strokeDistance += moved;
+      if (this.strokeDistance < strokeLength) return;
+      this.strokeDistance %= strokeLength;
+      const heading = Math.atan2(player.swimVY ?? 0, player.swimVX ?? 0);
+      const side = twoHands ? (this.strokeSide *= -1) : -1;
+      const splash = { x: player.x - Math.sin(heading) * side * 9, y: player.y + Math.cos(heading) * side * 9 };
+      const strength = 0.58 + power * 0.42;
+      if (underwater < .96) this.oneShot('stroke', splash, player, yaw, strength * (1 - underwater));
+      if (underwater > .04) this.oneShot('bubble', splash, player, yaw, strength * underwater);
     }
 
     update(state, world, yaw, dt) {
       if (!this.active) return;
       const { player, line, phase, events, elapsed, surfaceImpacts } = state;
-      if (world !== this.world) {
+      const changedWorld = world !== this.world;
+      if (changedWorld) {
         this.world = world;
         if (this.rain && !world.condition?.rain) {
           const now = this.context.currentTime;
@@ -348,9 +382,16 @@
         this.contactTravel = 0;
         this.contactAt = -Infinity;
       }
-      const moved = this.player === player ? Math.hypot(player.x - this.x, player.y - this.y) : 0;
+      const sameListener = this.listenerActive && this.player === player && !changedWorld;
+      const moved = sameListener ? Math.hypot(player.x - this.x, player.y - this.y) : 0;
+      const afloat = ['swim', 'dive', 'sinking'].includes(player.waterMode);
+      const level = listeningHeight(player);
+      const underwater = earImmersion(level);
+      const wetEars = afloat && underwater >= (sameListener && this.wetEars ? .24 : .72);
+      const submergedNow = sameListener && !this.wetEars && !this.wetDuringBreath && wetEars;
+      const surfaced = sameListener && player.canBreathe && this.breathing === false;
+      const climbedThroughSurface = surfaced && (this.wetDuringBreath || this.wetEars);
       const stride = player.footfall !== this.footfall ? player.footfall : null;
-      const surfaced = this.player === player && player.canBreathe && this.breathing === false;
       const swinging = phase === 'casting' && this.phase !== phase;
       const last = this.events === events ? events.lastIndexOf(this.lastEvent) : -1;
       const newEvents = events.slice(Math.max(last + 1, events.length - 8));
@@ -360,16 +401,20 @@
       const previousContact = this.lineContact;
       const lineContact = phase === 'fight' ? line.contact : null;
       Object.assign(this, { player, x: player.x, y: player.y, footfall: player.footfall, breathing: player.canBreathe,
-        phase, events, lastEvent: events.at(-1), lineContact });
+        phase, events, lastEvent: events.at(-1), lineContact, listenerActive: true, wetEars,
+        wetDuringBreath: !player.canBreathe && (wetEars || Boolean(sameListener && this.wetDuringBreath)) });
+      if (!sameListener || !afloat) {
+        this.strokeDistance = 0;
+        this.strokeSide = -1;
+      }
       if (!this.isEnabled || this.context?.state !== 'running' || !this.line) {
         this.contactTravel = 0;
+        this.strokeDistance = 0;
         return;
       }
       this.playLineContact(lineContact, previousContact, line, player, yaw, elapsed, dt);
 
-      const afloat = ['swim', 'dive', 'sinking'].includes(player.waterMode);
-      const under = player.submerged;
-      this.playWildlife(state, world, yaw, dt);
+      this.playWildlife(state, world, yaw, dt, underwater);
       if (swinging) this.oneShot('swing', player, player, yaw);
       if (stride && !afloat && !stride.wet) {
         const name = ({ gravel: 'gravel', deck: 'wood', mud: 'mud' })[stride.terrain] ?? 'grass';
@@ -382,12 +427,14 @@
           if (name) this.oneShot(name, impact, player, yaw, .30 + .75 * Math.sqrt(impact.intensity));
         }
       }
-      this.strokeDistance = afloat ? this.strokeDistance + moved : 0;
-      if (afloat && this.strokeDistance >= (player.swimGrip === 'free' ? 9.5 : 11.5)) {
-        this.strokeDistance = 0;
-        this.oneShot(under ? 'bubble' : 'stroke', player, player, yaw, 0.58 + (player.swimStroke ?? 0) * 0.42);
+      if (submergedNow) {
+        this.oneShot('diveBubble', player, player, yaw, .54 + clamp(-(player.swimVZ ?? 0) * .4, 0, .37));
+      } else if (afloat) this.playSwimStroke(player, yaw, Math.min(moved, 43 * dt), underwater);
+      if (surfaced) {
+        if (climbedThroughSurface) this.oneShot('surfaceWater', player, player, yaw, .37 + clamp((player.swimVZ ?? 0) * .45, 0, .42));
+        const deficit = 1 - clamp((player.breathSeconds ?? 15) / (player.breathMax ?? 15), 0, 1);
+        this.oneShot('breath', player, player, yaw, .40 + deficit * .68, 1.06 - deficit * .14);
       }
-      if (surfaced) this.oneShot('breath', player, player, yaw, player.breathSeconds < 6 ? 1 : 0.63);
       const reelRate = Math.abs(line.reelRate ?? 0);
       this.reelDistance = line.reelMode === 'retrieve' ? this.reelDistance + reelRate * dt : 0;
       if (this.reelDistance >= .18) {
@@ -428,26 +475,30 @@
       const inwardY = this.center.y - source.y;
       const reach = 9 / Math.max(9, Math.hypot(inwardX, inwardY));
       const waterSample = afloat ? world.sample(player.x, player.y) : world.sample(source.x + inwardX * reach, source.y + inwardY * reach);
-      const flow = under ? waterSample.current : waterSample.surfaceCurrent ?? waterSample.current;
-      const ripple = 0.94 + clamp(Math.hypot(flow?.x ?? 0, flow?.y ?? 0) * 0.075, 0, 0.36);
-      const wetLevel = afloat ? (under ? 0.78 : 1.26) * ripple : water.attenuation * ripple;
-      const weather = weatherSound(world.condition, waterSample.windExposure, player, aim, under, world.id === 'sea' ? 1.34 : 1);
+      const flow = waterSample.current;
+      const surfaceFlow = waterSample.surfaceCurrent ?? flow;
+      const speed = mix(Math.hypot(surfaceFlow?.x ?? 0, surfaceFlow?.y ?? 0), Math.hypot(flow?.x ?? 0, flow?.y ?? 0), underwater);
+      const ripple = 0.94 + clamp(speed * 0.075, 0, 0.36);
+      const wetLevel = afloat ? mix(1.26, .42, underwater) * ripple : water.attenuation * ripple;
+      const weather = weatherSound(world.condition, waterSample.windExposure, player, aim, underwater, world.id === 'sea' ? 1.34 : 1);
       if (weather.rainGain > 0 && !this.rain) this.rain = this.startVoice('rain', true);
+      if (afloat && underwater > .08 && !this.underwater) this.underwater = this.startVoice('underwater', true);
       const linePoint = bearing(line.waterPoint ?? state.fish ?? player, player, aim);
       const strain = phase === 'fight' ? clamp(((line.ratio ?? 0) - 0.57) * 1.9, 0, 1) : 0;
       const payingOut = line.reelMode === 'drag' ? clamp(reelRate / 1.1, 0, 1) : 0;
       if (payingOut > 0 && !this.spool) this.spool = this.startVoice('spool', true);
-      this.filter.frequency.setTargetAtTime(hearingCutoff(player.eyeOffsetM ?? 1.6), now, 0.12);
+      this.filter.frequency.setTargetAtTime(hearingCutoff(level), now, .065);
       this.wind.gain.setTargetAtTime(this.wind.level * weather.windGain, now, 0.3);
       this.wind.pan?.setTargetAtTime(weather.windPan, now, 0.18);
       if (this.rain) this.rain.gain.setTargetAtTime(this.rain.level * weather.rainGain, now, 0.35);
       this.water.gain.setTargetAtTime(this.water.level * wetLevel, now, 0.23);
       this.water.pan?.setTargetAtTime(afloat ? water.pan * 0.20 : water.pan, now, 0.15);
+      if (this.underwater) this.underwater.gain.setTargetAtTime(this.underwater.level * (afloat ? underwater * ripple : 0), now, .13);
       this.line.gain.setTargetAtTime(this.line.level * strain, now, 0.07);
       this.line.pan?.setTargetAtTime(linePoint.pan * 0.78, now, 0.12);
       if (this.spool) this.spool.gain.setTargetAtTime(this.spool.level * payingOut, now, 0.075);
     }
   }
 
-  globalThis.FishingPondAudio = { SpatialAudio, bearing, hearingCutoff, shoreSource, weatherSound };
+  globalThis.FishingPondAudio = { SpatialAudio, bearing, earImmersion, hearingCutoff, shoreSource, weatherSound };
 })();

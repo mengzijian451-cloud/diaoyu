@@ -642,7 +642,8 @@
     const submerged = player.eyeOffsetM < 0;
     const sinking = player.waterMode === 'sinking';
     const lowAir = player.breathSeconds <= 3;
-    const waterStatus = sinking ? '耐力耗尽 · 正在下沉' : submerged ? '水下 ' + (-player.eyeOffsetM).toFixed(1) + ' m' : '水面游泳';
+    const waterStatus = sinking ? '耐力耗尽 · 正在下沉' : submerged ? '水下 ' + (-player.eyeOffsetM).toFixed(1) + ' m'
+      : player.canBreathe ? '水面游泳' : '口鼻未出水';
     const gripLabel = player.swimGrip === 'free' ? '双手划水' : '单手划水';
     const dropKey = input.device === 'gamepad' ? 'B' : 'G';
     const isFish = ['fight','caught'].includes(state.phase) && state.fish;
@@ -702,7 +703,7 @@
       text($('water-breath-text'), player.breathSeconds.toFixed(1) + ' 秒');
     }
     $('control-dive').hidden = sinking;
-    text($('dive-hint'), sinking ? '身体失去支撑' : !player.canBreathe ? '松开上浮后换气'
+    text($('dive-hint'), sinking ? '身体失去支撑' : !player.canBreathe ? (player.breathEmergency ? '正在上浮' : '松开上浮后换气')
       : player.diveReleaseRequired ? (mobile ? '换气中 · 松开后可再潜' : '换气中 · 松开 Z 后可再潜') : '口鼻出水 · 换气');
     text($('control-steps').querySelector('span'), swimming ? '划水方向' : '走位较劲');
     $('demo-cast-style').hidden = !comparison || !ready || !equipped || swimming;

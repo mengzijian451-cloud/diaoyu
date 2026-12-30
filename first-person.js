@@ -299,6 +299,78 @@
     };
   }
 
+  function nearWaterline(camera, time, wind, reducedMotion) {
+    const { width, height, cy, focal, pitch, z } = camera;
+    const range = WATER_DEPTH_SCALE * 0.10;
+    if (Math.abs(z) >= range) return null;
+    const heading = clamp(focal * Math.tan(pitch), -height * 0.27, height * 0.27);
+    const center = cy + heading + z / range * height * 0.83;
+    const ripple = reducedMotion ? 0 : Math.min(6, height * 0.008) * (0.44 + (wind ?? 0) * 0.23);
+    const points = [];
+    let min = Infinity, max = -Infinity, wet = 0;
+    for (let segment = 0; segment <= 16; segment++) {
+      const u = segment / 16;
+      const y = center + ripple * (0.64 * Math.sin(u * 9.1 + time * 4.1)
+        + 0.36 * Math.sin(u * 19.4 - time * 2.8 + camera.y * 0.065));
+      points.push({ x: u * width, y });
+      min = Math.min(min, y);
+      max = Math.max(max, y);
+      wet += clamp(1 - y / height, 0, 1) * (segment === 0 || segment === 16 ? 0.5 : 1);
+    }
+    return min < height && max > 0 ? { points, min, max, center, wet: wet / 16 } : null;
+  }
+
+  function waterlinePath(ctx, points) {
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let index = 1; index < points.length; index++) ctx.lineTo(points[index].x, points[index].y);
+  }
+
+  function clipAtWaterline(ctx, { points }, width, edge) {
+    ctx.beginPath();
+    waterlinePath(ctx, points);
+    ctx.lineTo(width, edge);
+    ctx.lineTo(0, edge);
+    ctx.closePath();
+    ctx.clip();
+  }
+
+  function fishBelowWaterline(view, fish) {
+    if (!Number.isFinite(fish.depth) || !Number.isFinite(fish.x) || !Number.isFinite(fish.y)) return false;
+    const center = view.project(fish.x, fish.y, -fish.depth * WATER_DEPTH_SCALE);
+    if (!center) return false;
+    const { points } = view.waterline;
+    const sample = clamp(center.x / view.width, 0, 1) * (points.length - 1);
+    const index = Math.min(Math.floor(sample), points.length - 2);
+    return center.y >= mix(points[index].y, points[index + 1].y, sample - index);
+  }
+
+  function drawNearWaterline(ctx, waterline, view) {
+    if (view.reducedMotion) return;
+    const { points, min, max, center, wet } = waterline;
+    const opacity = clamp(Math.min(wet, 1 - wet) * 12, 0, 1);
+    const band = Math.min(15, view.height * 0.025);
+    const gloss = ctx.createLinearGradient(0, min - 1, 0, max + band);
+    gloss.addColorStop(0, 'rgba(213,236,224,0)');
+    gloss.addColorStop(0.32, `rgba(197,227,209,${0.22 * opacity})`);
+    gloss.addColorStop(1, 'rgba(27,84,80,0)');
+    ctx.save();
+    ctx.beginPath();
+    waterlinePath(ctx, points);
+    for (let index = points.length - 1; index >= 0; index--) {
+      const { x, y } = points[index];
+      ctx.lineTo(x, y + band);
+    }
+    ctx.closePath();
+    ctx.fillStyle = gloss;
+    ctx.fill();
+    ctx.beginPath();
+    waterlinePath(ctx, points);
+    ctx.strokeStyle = `rgba(227,244,228,${0.35 * opacity})`;
+    ctx.lineWidth = 1 + clamp(Math.abs(center - view.height * 0.5) / view.height, 0, 0.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function sameView(previous, camera) {
     return previous?.x === camera.x && previous.y === camera.y && previous.z === camera.z
       && previous.yaw === camera.yaw && previous.pitch === camera.pitch
@@ -556,7 +628,7 @@
     return { ...after, texels, bedColors: bed };
   }
 
-  function samplePlane(atlas, raster, layer, camera, climate = atlas.climate) {
+  function samplePlane(atlas, raster, layer, camera, climate = atlas.climate, stop = raster.height) {
     const { width, height, data } = raster;
     const { columns, rows, texels, bedDepths } = atlas;
     const { haze: airColor, waterHaze, land, deep: seaColor } = climate;
@@ -567,7 +639,7 @@
     const horizon = climate.reflectedHorizon ?? reflectedHorizon;
     const zenith = climate.reflectedZenith ?? reflectedZenith;
     const sunward = Math.max(0, Math.cos(climate.sunAngle - camera.yaw)) ** 7 * (1 - cloud);
-    for (let y = 0; y < height; y++) {
+    for (let y = 0; y < stop; y++) {
       const vertical = (camera.cy - (y + 0.5) * camera.height / height) / camera.focal;
       const rise = camera.sinPitch + vertical * camera.cosPitch;
       const depth = -camera.z / rise;
@@ -655,7 +727,8 @@
         row += stepY;
       }
     }
-    layer.putImageData(raster, 0, 0);
+    if (stop === height) layer.putImageData(raster, 0, 0);
+    else layer.putImageData(raster, 0, 0, 0, 0, width, stop);
   }
 
   const underwaterNearRange = 127;
@@ -723,10 +796,10 @@
     return true;
   }
 
-  function sampleUnderwater(atlas, raster, layer, camera, time, climate = atlas.climate) {
+  function sampleUnderwater(atlas, raster, layer, camera, time, climate = atlas.climate, firstRow = 0) {
     const prior = underwaterFrames.get(raster);
     if (prior?.atlas === atlas && prior.layer === layer && prior.climate === climate
-      && prior.time === time && sameView(prior.camera, camera)) return;
+      && prior.time === time && prior.firstRow === firstRow && sameView(prior.camera, camera)) return;
     const { width, height, data } = raster;
     const { columns, rows, bedDepths, bedColors } = atlas;
     const { deep, shallow, clarity, tides } = climate;
@@ -760,7 +833,7 @@
       lateralX[column] = camera.forwardY * across;
       lateralY[column] = camera.forwardX * across;
     }
-    for (let row = 0; row < height; row++) {
+    for (let row = firstRow; row < height; row++) {
       const vertical = (camera.cy - (row + 0.5) * camera.height / height) / camera.focal;
       const forward = camera.cosPitch - vertical * camera.sinPitch;
       const rise = camera.sinPitch + vertical * camera.cosPitch;
@@ -870,8 +943,9 @@
         data[offset + 3] = 255;
       }
     }
-    layer.putImageData(raster, 0, 0);
-    Object.assign(frame, { atlas, layer, camera, time, climate });
+    if (firstRow === 0) layer.putImageData(raster, 0, 0);
+    else layer.putImageData(raster, 0, 0, 0, firstRow, width, height - firstRow);
+    Object.assign(frame, { atlas, layer, camera, time, climate, firstRow });
     if (!prior) underwaterFrames.set(raster, frame);
   }
 
@@ -1709,23 +1783,31 @@
   function drawSurfacingWater(ctx, view, age) {
     if (age < 0 || age > 0.72 || view.reducedMotion) return;
     const { width, height } = view;
-    const veil = Math.max(0, 1 - age * 1.4) ** 2;
+    const veil = clamp(1 - age / 0.72, 0, 1) ** 2;
     const wash = ctx.createLinearGradient(0, height * 0.45, 0, height);
     wash.addColorStop(0, '#ceded600');
-    wash.addColorStop(1, `rgba(165,202,190,${veil * 0.22})`);
+    wash.addColorStop(1, `rgba(165,202,190,${veil * 0.15})`);
     ctx.fillStyle = wash;
     ctx.fillRect(0, height * 0.45, width, height * 0.55);
     const drops = seeded(293547);
-    for (let mark = 0; mark < 12; mark++) {
-      const x = (0.08 + drops() * 0.84) * width;
-      const y = (0.17 + drops() * 0.56 + age ** 2 * 0.31) * height;
-      const radius = 1.7 + drops() * 5.7;
-      const angle = (drops() - 0.5) * 0.58;
+    const scale = clamp(height / 730, 0.65, 1.3);
+    for (let mark = 0; mark < 9; mark++) {
+      const x = (0.05 + drops() * 0.90) * width;
+      const radius = (1.3 + drops() ** 2 * 4.6) * scale;
+      const y = (0.17 + drops() * 0.59 + age ** 2 * (0.14 + radius * 0.038)) * height;
+      const angle = (drops() - 0.5) * 0.31;
       if (y > height) continue;
+      const elongation = radius * (1.3 + age * 1.3);
+      const bead = ctx.createLinearGradient(x, y - elongation, x, y + elongation);
+      bead.addColorStop(0, `rgba(241,250,235,${veil * 0.38})`);
+      bead.addColorStop(0.28, `rgba(182,218,203,${veil * 0.13})`);
+      bead.addColorStop(0.73, `rgba(53,103,95,${veil * 0.18})`);
+      bead.addColorStop(1, `rgba(198,232,214,${veil * 0.32})`);
+      ellipse(ctx, x, y, radius, elongation, bead);
       ctx.beginPath();
-      ctx.ellipse(x, y, radius, radius * (1.38 + age), angle, 0.28, 4.18);
-      ctx.lineWidth = Math.max(0.7, radius * 0.21);
-      ctx.strokeStyle = `rgba(226,245,231,${veil * 0.64})`;
+      ctx.ellipse(x, y, radius * 0.87, elongation * 0.91, angle, 3.7, 5.1);
+      ctx.lineWidth = Math.max(0.45, radius * 0.15);
+      ctx.strokeStyle = `rgba(241,251,234,${veil * 0.40})`;
       ctx.stroke();
     }
   }
@@ -2877,7 +2959,7 @@
       this.swimEffort = 0;
       this.swimStroke = 0;
       this.tackleVisual = {};
-      this.lastBreathing = null;
+      this.lastVisualEye = null;
       this.surfacedAt = -Infinity;
     }
 
@@ -2943,7 +3025,7 @@
       this.planeCamera = null;
     }
 
-    paintGroundPlane(camera) {
+    paintGroundPlane(camera, waterline) {
       const gpu = this.terrainPlaneGL;
       const sameCamera = sameView(this.planeCamera, camera);
       if (gpu?.available) {
@@ -2960,10 +3042,12 @@
           return;
         }
       }
-      if (!sameCamera || this.planeSource !== this.plane) {
-        samplePlane(this.atlas, this.raster, this.planeContext, camera, this.climate);
+      const stop = waterline ? clamp(Math.ceil(waterline.max / camera.height * this.raster.height) + 2, 1, this.raster.height) : this.raster.height;
+      if (!sameCamera || this.planeSource !== this.plane || this.planeStop !== stop) {
+        samplePlane(this.atlas, this.raster, this.planeContext, camera, this.climate, stop);
         this.planeSource = this.plane;
         this.planeCamera = camera;
+        this.planeStop = stop;
       }
       this.context.drawImage(this.plane, 0, 0, camera.width, camera.height);
     }
@@ -3098,7 +3182,7 @@
       this.terrainPlaneGL?.prepareUnderwater?.(this.atlas);
     }
 
-    paintUnderwaterPlane(camera, time) {
+    paintUnderwaterPlane(camera, time, waterline) {
       const { terrainPlaneGL: gpu, atlas, climate, belowRaster } = this;
       const previous = this.belowFrame;
       let source = this.belowPlane;
@@ -3117,7 +3201,8 @@
       }
       if (source === this.belowPlane) {
         this.belowFrame = null;
-        sampleUnderwater(atlas, belowRaster, this.belowContext, camera, time, climate);
+        const start = waterline ? clamp(Math.floor(waterline.min / camera.height * belowRaster.height) - 2, 0, belowRaster.height - 1) : 0;
+        sampleUnderwater(atlas, belowRaster, this.belowContext, camera, time, climate, start);
       }
       this.context.drawImage(source, 0, 0, camera.width, camera.height);
     }
@@ -3150,15 +3235,21 @@
 
     renderBelow(state, options, view, activeFish) {
       const { context: ctx } = this;
-      const { camera, width, height, time, world, reducedMotion } = view;
-      this.paintUnderwaterPlane(camera, time);
+      const { camera, time, world, reducedMotion, waterline } = view;
+      this.paintUnderwaterPlane(camera, time, waterline);
       drawCaustics(ctx, this.scenery.ripples, camera, time, this.climate);
       drawSuspendedSilt(ctx, view.silt, view);
       if (!options.survey) globalThis.FishingFirstPersonTackle?.drawBaitCloud?.(ctx, state, view);
       this.drawWaterLife(options.population, activeFish, view);
-      if (!options.survey) {
-        if (state.phase !== 'fight') globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, view);
-        globalThis.FishingFirstPersonTackle?.draw(ctx, state, view);
+      if (!options.survey && state.phase !== 'fight') globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, view);
+    }
+
+    drawUnderwaterAir(state, view) {
+      const { context: ctx } = this;
+      const { camera, time, width, height, world, reducedMotion, waterline } = view;
+      if (waterline) {
+        ctx.save();
+        clipAtWaterline(ctx, waterline, width, height);
       }
       drawSubmergedParticles(ctx, camera, world, time, reducedMotion);
       const player = state.player;
@@ -3174,6 +3265,43 @@
         ctx.fillStyle = dim;
         ctx.fillRect(0, 0, width, height);
       }
+      if (waterline) ctx.restore();
+    }
+
+    renderAbove(state, options, view, activeFish) {
+      const { context: ctx } = this;
+      const { camera, world, time, width, height, reducedMotion, waterline } = view;
+      const motion = reducedMotion ? 0 : time;
+      drawSky(ctx, camera, motion, this.climate);
+      drawDistantTerrain(ctx, camera, this.climate, this.horizon, this.artMix.horizon);
+      this.paintGroundPlane(camera, waterline);
+      const geometry = this.geometryFor(camera);
+      ctx.save();
+      if (clipWater(ctx, world, camera)) {
+        const underwaterView = {
+          world, camera, project: (x, y, z) => projectUnderwater(camera, x, y, z), time: motion, width, height, reducedMotion,
+          clarity: this.climate.clarity, surfaceView: view, occluded: (x, y, z) => !this.seeThroughWater(camera, x, y, z),
+          transmission: view.transmission,
+        };
+        drawCaustics(ctx, this.scenery.ripples, camera, motion, this.climate);
+        drawSuspendedSilt(ctx, view.silt, underwaterView);
+        if (!options.survey) globalThis.FishingFirstPersonTackle?.drawBaitCloud?.(ctx, state, underwaterView);
+        if (!options.survey) globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, underwaterView);
+        this.drawWaterLife(options.population, activeFish, underwaterView);
+      }
+      ctx.restore();
+      this.paintReflections(geometry, camera, motion);
+      const shower = prepareRain(world, camera, motion, this.climate);
+      drawWater(ctx, world, this.scenery, camera, motion, this.climate, shower);
+      drawFishWakes(ctx, world, camera, state, reducedMotion);
+      drawSurfaceImpacts(ctx, world, camera, state, reducedMotion);
+      if (view.afloat) drawSwimWake(ctx, world, camera, state.player, time, reducedMotion);
+      if (view.showGuide !== false && state.phase === 'ready' && world.comparison) drawComparisonTarget(ctx, camera, world.comparison.target);
+      drawBankEdge(ctx, world, camera);
+      drawStepTraces(ctx, world, camera, this.stepTraces, time, reducedMotion, Boolean(state.surfaceImpacts));
+      if (shower) drawRain(ctx, shower.far, false, this.climate.rain);
+      this.paintScenery(geometry, camera, motion);
+      if (shower) drawRain(ctx, shower.near, true, this.climate.rain);
     }
 
     render(state, options = {}) {
@@ -3203,11 +3331,9 @@
         this.swimEffort = 0;
         this.swimStroke = 0;
         this.tackleVisual = {};
-        this.lastBreathing = null;
+        this.lastVisualEye = null;
         this.surfacedAt = -Infinity;
       }
-      if (player.canBreathe && this.lastBreathing === false && (afloat || player.risingFromWater)) this.surfacedAt = time;
-      this.lastBreathing = player.canBreathe;
       const swimSpeed = afloat ? Math.hypot(player.swimVX ?? 0, player.swimVY ?? 0) : 0;
       const effort = afloat ? clamp(Math.max(player.swimStroke ?? 0, swimSpeed / 72), 0, 1) : 0;
       this.swimEffort = mix(this.swimEffort, effort, 1 - Math.exp(-gait.dt * 10));
@@ -3221,62 +3347,60 @@
       const wind = this.climate.wind ?? 0;
       const chop = Math.sin(motion * (this.climate.tides ? 3.6 : 2.8 + wind * 0.67)) * (0.31 + wind * 0.24);
       const stroke = Math.sin(this.swimStroke * TAU * (player.swimGrip === 'free' ? 2 : 1));
-      const swimBob = reducedMotion || player.waterMode !== 'swim' ? 0 : chop + stroke * this.swimEffort * 0.33;
+      const surfaceMotion = reducedMotion ? 0 : clamp((this.smoothedEye / WATER_DEPTH_SCALE + 0.10) / 0.29, 0, 1);
+      const swimBob = afloat ? (chop + stroke * this.swimEffort * 0.33) * surfaceMotion : 0;
       const cameraZ = this.smoothedEye + (afloat ? swimBob : gait.bob - this.eyeDip - falling * 29);
       const camera = makeCamera(width, height, player.x, player.y, cameraZ, yaw, pitch - falling * 0.19);
       this.camera = camera;
       this.resize(width, height, afloat, options.touch);
       const submerged = camera.z < -0.03 && Boolean(player.waterMode);
+      if ((afloat || player.risingFromWater) && camera.z > 0 && this.lastVisualEye !== null && this.lastVisualEye <= 0
+        && time - this.surfacedAt > 0.42) this.surfacedAt = time;
+      this.lastVisualEye = camera.z;
+      this.waterline = afloat && world.sample(player.x, player.y).wet ? nearWaterline(camera, time, wind, reducedMotion) : null;
+      const { waterline } = this;
       const activeFish = !options.survey && swimmingFightFish(state);
       const silt = suspendedSilt(world, state, reducedMotion);
-      const transmission = silt.length ? (fish, z) => siltTransmission(silt, camera, fish, z) : undefined;
-      const occluded = (x, y, z) => !this.seeThroughWater(camera, x, y, z);
-      const view = {
+      const makeView = (camera, submerged) => ({
         project: (x, y, z) => afloat && !submerged ? projectUnderwater(camera, x, y, z) : project(camera, x, y, z),
         projectHeld: (x, y, z) => project(camera, x, y, z),
-        occluded: submerged ? occluded : undefined,
-        camera, width, height, time: submerged ? motion : time, reducedMotion,
+        occluded: submerged ? (x, y, z) => !this.seeThroughWater(camera, x, y, z) : undefined,
+        camera, width, height, time: submerged ? motion : time, poseTime: time, reducedMotion, waterline,
         aim, preview, looking, rodControl, showGuide, gait, tracking: options.tracking, lookSwing: options.lookSwing,
         swimStroke: this.swimStroke, swimEffort: this.swimEffort, tackleVisual: this.tackleVisual,
         world, afloat: afloat || submerged, submerged, sceneOwnsFightFish: Boolean(activeFish),
-        clarity: this.climate.clarity, silt, transmission,
-      };
-      if (submerged) {
-        this.renderBelow(state, options, view, activeFish);
-        return;
-      }
-      drawSky(ctx, camera, motion, this.climate);
-      drawDistantTerrain(ctx, camera, this.climate, this.horizon, this.artMix.horizon);
-      this.paintGroundPlane(camera);
-      const geometry = this.geometryFor(camera);
-      ctx.save();
-      if (clipWater(ctx, world, camera)) {
-        const underwaterView = {
-          world, camera, project: (x, y, z) => projectUnderwater(camera, x, y, z), time: motion, width, height, reducedMotion,
-          clarity: this.climate.clarity, surfaceView: view, occluded, transmission,
-        };
-        drawCaustics(ctx, this.scenery.ripples, camera, motion, this.climate);
-        drawSuspendedSilt(ctx, silt, underwaterView);
-        if (!options.survey) globalThis.FishingFirstPersonTackle?.drawBaitCloud?.(ctx, state, underwaterView);
-        if (!options.survey) globalThis.FishingFirstPersonTackle?.drawSubsurfaceLine?.(ctx, state, underwaterView);
-        this.drawWaterLife(options.population, activeFish, underwaterView);
-      }
-      ctx.restore();
-      this.paintReflections(geometry, camera, motion);
-      const shower = prepareRain(world, camera, motion, this.climate);
-      drawWater(ctx, world, this.scenery, camera, motion, this.climate, shower);
-      drawFishWakes(ctx, world, camera, state, reducedMotion);
-      drawSurfaceImpacts(ctx, world, camera, state, reducedMotion);
-      if (afloat) drawSwimWake(ctx, world, camera, player, time, reducedMotion);
-      if (showGuide !== false && state.phase === 'ready' && world.comparison) drawComparisonTarget(ctx, camera, world.comparison.target);
-      drawBankEdge(ctx, world, camera);
-      drawStepTraces(ctx, world, camera, this.stepTraces, time, reducedMotion, Boolean(state.surfaceImpacts));
-      if (shower) drawRain(ctx, shower.far, false, this.climate.rain);
-      this.paintScenery(geometry, camera, motion);
-      if (shower) drawRain(ctx, shower.near, true, this.climate.rain);
-      if (!options.survey) {
-        globalThis.FishingFirstPersonTackle?.draw(ctx, state, view);
+        clarity: this.climate.clarity, silt,
+        transmission: silt.length ? (fish, z) => siltTransmission(silt, camera, fish, z) : undefined,
+      });
+      const view = makeView(camera, submerged);
+      let below = submerged ? view : null;
+      if (waterline) {
+        // Trace rays from either side of the surface during the short shared view.
+        below = makeView({ ...camera, z: Math.min(-0.28, camera.z) }, true);
+        const above = makeView({ ...camera, z: Math.max(0.28, camera.z) }, false);
+        const lowerFish = [], upperFish = [];
+        for (const fish of options.population ?? []) {
+          if (fish) (fishBelowWaterline(below, fish) ? lowerFish : upperFish).push(fish);
+        }
+        const activeBelow = activeFish && fishBelowWaterline(below, activeFish);
+        this.renderBelow(state, { ...options, population: lowerFish }, below, activeBelow ? activeFish : null);
+        ctx.save();
+        clipAtWaterline(ctx, waterline, width, 0);
+        this.renderAbove(state, { ...options, population: upperFish }, above, activeBelow ? null : activeFish);
+        ctx.restore();
+      } else if (below) this.renderBelow(state, options, below, activeFish);
+      else this.renderAbove(state, options, view, activeFish);
+
+      if (!options.survey) globalThis.FishingFirstPersonTackle?.draw(ctx, state, view);
+      if (below) this.drawUnderwaterAir(state, below);
+      if (waterline) drawNearWaterline(ctx, waterline, view);
+      if (!options.survey && !submerged) {
+        if (waterline) {
+          ctx.save();
+          clipAtWaterline(ctx, waterline, width, 0);
+        }
         drawSurfacingWater(ctx, view, time - this.surfacedAt);
+        if (waterline) ctx.restore();
       }
     }
 
@@ -3292,5 +3416,5 @@
     }
   }
 
-  globalThis.FishingFirstPerson = { Renderer, eyeHeight, makeCamera, project };
+  globalThis.FishingFirstPerson = { Renderer, eyeHeight, makeCamera, project, nearWaterline };
 })();

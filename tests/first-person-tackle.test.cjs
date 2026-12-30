@@ -8,13 +8,15 @@ const player = { x: 180, y: 320, walkSpeed: 0, braceLevel: 0 };
 const width = 1200;
 const height = 720;
 
-function viewAt(yaw, pitch, eyeZ = 44) {
+function viewAt(yaw, pitch, eyeZ = 44, viewport = {}) {
+  const frameWidth = viewport.width ?? width;
+  const frameHeight = viewport.height ?? height;
   const camera = {
-    ...player, z: eyeZ, yaw, pitch, cx: width / 2, cy: height / 2, focal: 630,
+    ...player, z: eyeZ, yaw, pitch, cx: frameWidth / 2, cy: frameHeight / 2, focal: 630,
     forwardX: Math.cos(yaw), forwardY: Math.sin(yaw), cosPitch: Math.cos(pitch), sinPitch: Math.sin(pitch),
   };
   return {
-    width, height, camera, time: 1, reducedMotion: true,
+    width: frameWidth, height: frameHeight, camera, time: 1, reducedMotion: true,
     project(x, y, z) {
       const dx = x - camera.x;
       const dy = y - camera.y;
@@ -480,6 +482,87 @@ test('浮面持竿时竿柄和右手连在一起，压在水下的竿梢仍按�
   const screen = view.project(tip.x, tip.y, tip.z);
   assert.ok(Math.hypot(shaft[0].x - u * width, shaft[0].y - v * height) < 7);
   assert.ok(Math.hypot(shaft.at(-1).x - screen.x, shaft.at(-1).y - screen.y) < 3);
+});
+
+test('竖屏持竿从涉水转游泳、再踩到底时握把渐变，竿尖仍跟真实钓线连接', () => {
+  const visual = {};
+  const viewport = { width: 390, height: 844 };
+  const render = (frame, afloat) => {
+    const cameraView = viewAt(0, -.19, 5, viewport);
+    const view = { ...cameraView, time: frame / 60, reducedMotion: false, projectHeld: cameraView.project,
+      afloat, tackleVisual: visual };
+    const state = { ...readyState(0), phase: 'waiting', elapsed: view.time,
+      player: { ...player, equipped: true, waterMode: afloat ? 'swim' : 'wade', swimGrip: 'held' },
+      bobber: { x: 301, y: 324 } };
+    const strokes = strokesInFrame(state, view);
+    const shaft = strokes.find(stroke => stroke.color === '#eedaafbb').path;
+    const line = strokes.find(stroke => stroke.color === '#eee8c9d9').path;
+    assert.ok(Math.hypot(shaft[0].x - visual.heldGrip.u * view.width, shaft[0].y - visual.heldGrip.v * view.height) < 7);
+    assert.ok(Math.hypot(shaft.at(-1).x - line[0].x, shaft.at(-1).y - line[0].y) < 2);
+    return visual.heldGrip.v * view.height;
+  };
+  const standing = render(0, false);
+  const floating = Array.from({ length: 48 }, (_, frame) => render(frame + 1, true));
+  const climbing = Array.from({ length: 48 }, (_, frame) => render(frame + 49, false));
+  assert.ok(floating[0] - standing > 0 && floating[0] - standing < 15);
+  assert.ok(Math.abs(floating.at(-1) - viewport.height * .91) < .01);
+  assert.ok(floating.at(-1) - climbing[0] > 0 && floating.at(-1) - climbing[0] < 15);
+  assert.ok(Math.abs(climbing.at(-1) - standing) < .01);
+  const afterSlowFrame = render(120, true);
+  assert.ok(afterSlowFrame - standing > 0 && afterSlowFrame - standing < 32);
+});
+
+function paddleAnchors(state, view) {
+  const anchors = new Map();
+  let wrist, side;
+  const context = new Proxy({
+    translate(x, y) { wrist = { x, y }; },
+    scale(x) { side = Math.sign(x); },
+    createLinearGradient() { return { addColorStop() {} }; },
+    stroke() { if (this.strokeStyle === '#393d32') anchors.set(side, wrist); },
+  }, { get(target, key) { return target[key] ?? (() => {}); } });
+  draw(context, state, view);
+  return anchors;
+}
+
+test('泳手经过眼前水线不会跳，潜水扶水方向随升降且持竿时只划左手', () => {
+  const viewport = { width: 390, height: 844 };
+  const render = (eyeZ, speed = 0, equipped = false) => {
+    const cameraView = viewAt(0, -.19, eyeZ, viewport);
+    const view = { ...cameraView, reducedMotion: false, swimEffort: 1, swimStroke: .13,
+      afloat: true, submerged: eyeZ < 0 };
+    const state = { ...readyState(0), phase: 'waiting', player: {
+      ...player, equipped, swimGrip: equipped ? 'held' : 'free', waterMode: 'dive', swimVZ: speed,
+    } };
+    return paddleAnchors(state, view);
+  };
+  const surface = render(.01);
+  const submerged = render(-.01);
+  assert.equal(surface.size, 2);
+  assert.equal(submerged.size, 2);
+  for (const side of [-1, 1]) {
+    assert.ok(Math.hypot(surface.get(side).x - submerged.get(side).x, surface.get(side).y - submerged.get(side).y) < .15);
+  }
+  assert.ok(render(-10, .85).get(-1).y < render(-10, -.85).get(-1).y - 4);
+  assert.deepEqual([...render(1, .2, true).keys()], [-1]);
+});
+
+test('水中松竿时右手先从原握把打开，再并入双手划水', () => {
+  const cameraView = viewAt(0, -.19, 4, { width: 390, height: 844 });
+  const { width, height } = cameraView;
+  const tackleVisual = {};
+  const view = { ...cameraView, time: 3.5, reducedMotion: false, swimEffort: 1, swimStroke: .13, afloat: true, tackleVisual };
+  const held = { ...readyState(0), elapsed: 3.5,
+    player: { ...player, equipped: true, swimGrip: 'held', waterMode: 'swim' } };
+  assert.deepEqual([...paddleAnchors(held, view).keys()], [-1]);
+  const { u, v } = tackleVisual.heldGrip;
+  const released = { ...held, player: { ...held.player, equipped: false, swimGrip: 'free' },
+    droppedRod: { x: player.x + 9, y: player.y + 4, z: 2, tip: held.rod.tip, releasedAt: held.elapsed } };
+  const open = paddleAnchors(released, view);
+  assert.ok(Math.hypot(open.get(1).x - u * width, open.get(1).y - v * height) < .01);
+  const settled = paddleAnchors({ ...released, elapsed: 3.8 }, { ...view, time: 3.8 });
+  const free = paddleAnchors({ ...released, droppedRod: null }, { ...view, time: 3.8 });
+  assert.deepEqual(settled, free);
 });
 
 test('悬起轻鱼时线跟随仰起的鱼嘴，网接住后鱼卧在篮内', () => {
