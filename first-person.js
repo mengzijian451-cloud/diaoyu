@@ -225,8 +225,8 @@
 
   function naturalAssets(document) {
     if (assetsByDocument.has(document)) return assetsByDocument.get(document);
-    const result = Promise.all([materialFrom(document), imageFrom(document, 'assets/shore-props.png'),
-      imageFrom(document, 'assets/shore-horizons.png')]).then(([materials, props, horizon]) => {
+    const result = Promise.all([materialFrom(document), imageFrom(document, 'assets/shore-props.webp'),
+      imageFrom(document, 'assets/shore-horizons.webp')]).then(([materials, props, horizon]) => {
         if (!props) return { materials, sprites: null, horizon };
         const bounds = [
           [0.031, 0.001, 0.40, 0.553], [0.496, 0.001, 0.495, 0.553],
