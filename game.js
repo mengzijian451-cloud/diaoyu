@@ -731,7 +731,7 @@
       : state.phase === 'fight' && rubbingSection ? `${rubbingSection}擦${contactName} · 侧移或顺势松线`
       : state.phase === 'fight' && contact ? `擦到${contactName} · 侧移换线角`
       : state.phase === 'fight' && slackMeters > .10 ? `线松 · 余 ${slackMeters.toFixed(2)} m`
-      : '线组负荷 · 长时间松线易脱钩';
+      : mobile ? '松线太久容易脱钩' : '线组负荷 · 长时间松线易脱钩';
     text($('tension-note'), tensionNote);
     const reelRate = Math.abs(state.line.reelRate ?? 0);
     const reelLabel = { retrieve: '正在收线', feed: '主动放线', drag: '渔轮泄力出线', cast: '抛投出线' }[state.line.reelMode];
