@@ -59,8 +59,9 @@
     lap: { seconds: 4.1, high: 980, low: 125, wash: true, level: 0.095 },
     underwater: { seconds: 3.8, high: 390, low: 46, wash: true, level: 0.070 },
     rain: { seconds: 4.7, high: 5200, low: 580, wash: true, grains: 41, level: 0.21 },
-    strain: { seconds: 1.35, high: 1500, low: 570, wash: true, level: 0.11 },
+    strain: { seconds: 1.35, high: 1020, low: 180, wash: true, level: 0.12 },
     spool: { seconds: 0.71, high: 2900, low: 530, wash: true, grains: 17, level: 0.18 },
+    lineCreak: { seconds: .24, high: 3430, low: 760, grains: 5, attack: .07, tail: 2.55, level: .23 },
     reelClick: { seconds: 0.073, high: 2970, low: 750, grains: 5, tail: 3.2, level: 0.16 },
     gravel: { seconds: 0.29, high: 3700, low: 560, grains: 19, level: 0.32 },
     grass: { seconds: 0.23, high: 2100, low: 210, grains: 12, level: 0.22 },
@@ -83,6 +84,7 @@
     snap: { seconds: 0.15, high: 5600, low: 920, tail: 3.8, level: 0.29 },
     splash: { seconds: 0.62, high: 2800, low: 185, grains: 11, tail: 1.4, drops: [260, 5, 0.12], level: 0.48 },
     fishBreak: { seconds: 0.27, high: 3500, low: 630, grains: 7, tail: 2.2, drops: [770, 3, 0.12], level: 0.40 },
+    chargeWake: { seconds: .34, high: 1430, low: 130, grains: 3, attack: .19, tail: 1.4, drops: [268, 2, .06], level: .31 },
     fishDrop: { seconds: 0.50, high: 2480, low: 210, grains: 10, tail: 1.45, drops: [340, 5, 0.18], level: 0.54 },
     handle: { seconds: 0.16, high: 1360, low: 380, grains: 6, level: 0.18 },
     netDip: { seconds: .33, high: 3480, low: 380, grains: 8, tail: 1.7, drops: [650, 3, .09], level: .30 },
@@ -171,6 +173,7 @@
     hook: ['handle', 'self'], slip: ['mud', 'self'], 'net-secured': ['netCatch', 'fish'],
     net: ['land', 'fish'], caught: ['splash', 'fish'], 'net-miss': ['wade', 'self'], 'rod-drop': ['splash', 'rod'],
     'rod-pickup': ['wade', 'self'], fallen: ['bubble', 'self'], 'early-strike': ['take', 'float'],
+    'fish-charge': ['chargeWake', 'fish'],
   };
 
   const impactVoices = {
@@ -191,6 +194,7 @@
       this.contactTravel = 0;
       this.contactAt = -Infinity;
       this.wildlifeSequence = 0;
+      this.lineWarningAt = -Infinity;
     }
 
     unlock() {
@@ -257,7 +261,7 @@
       } else source.connect(gain).connect(this.filter);
       if (!loop) source.onended = () => { source.disconnect(); gain.disconnect(); panner?.disconnect(); };
       source.start();
-      return { gain: gain.gain, pan: panner?.pan, level: settings.level };
+      return { gain: gain.gain, pan: panner?.pan, rate: source.playbackRate, level: settings.level };
     }
 
     oneShot(name, point, player, yaw, strength = 1, rate = 1) {
@@ -400,8 +404,13 @@
       if (latestImpact > lastImpact) this.heardSurfaceImpacts.set(surfaceImpacts, latestImpact);
       const previousContact = this.lineContact;
       const lineContact = phase === 'fight' ? line.contact : null;
+      const ratio = line.ratio ?? line.tension ?? 0;
+      const tension = phase === 'fight' && Number.isFinite(ratio) ? clamp(ratio, 0, 1) : 0;
+      const lineCritical = tension >= .90 || (sameListener && this.lineCritical && tension >= .84);
+      const lineWarning = tension >= .90 && sameListener && !this.lineCritical;
+      if (!sameListener || elapsed < this.lineWarningAt) this.lineWarningAt = -Infinity;
       Object.assign(this, { player, x: player.x, y: player.y, footfall: player.footfall, breathing: player.canBreathe,
-        phase, events, lastEvent: events.at(-1), lineContact, listenerActive: true, wetEars,
+        phase, events, lastEvent: events.at(-1), lineContact, lineCritical, listenerActive: true, wetEars,
         wetDuringBreath: !player.canBreathe && (wetEars || Boolean(sameListener && this.wetDuringBreath)) });
       if (!sameListener || !afloat) {
         this.strokeDistance = 0;
@@ -413,6 +422,10 @@
         return;
       }
       this.playLineContact(lineContact, previousContact, line, player, yaw, elapsed, dt);
+      if (lineWarning && elapsed - this.lineWarningAt >= .65) {
+        this.oneShot('lineCreak', line.waterPoint ?? state.fish, player, yaw, .55 + tension * .24);
+        this.lineWarningAt = elapsed;
+      }
 
       this.playWildlife(state, world, yaw, dt, underwater);
       if (swinging) this.oneShot('swing', player, player, yaw);
@@ -484,7 +497,7 @@
       if (weather.rainGain > 0 && !this.rain) this.rain = this.startVoice('rain', true);
       if (afloat && underwater > .08 && !this.underwater) this.underwater = this.startVoice('underwater', true);
       const linePoint = bearing(line.waterPoint ?? state.fish ?? player, player, aim);
-      const strain = phase === 'fight' ? clamp(((line.ratio ?? 0) - 0.57) * 1.9, 0, 1) : 0;
+      const strain = clamp((tension - .40) / .60, 0, 1) ** 1.5;
       const payingOut = line.reelMode === 'drag' ? clamp(reelRate / 1.1, 0, 1) : 0;
       if (payingOut > 0 && !this.spool) this.spool = this.startVoice('spool', true);
       this.filter.frequency.setTargetAtTime(hearingCutoff(level), now, .065);
@@ -495,8 +508,12 @@
       this.water.pan?.setTargetAtTime(afloat ? water.pan * 0.20 : water.pan, now, 0.15);
       if (this.underwater) this.underwater.gain.setTargetAtTime(this.underwater.level * (afloat ? underwater * ripple : 0), now, .13);
       this.line.gain.setTargetAtTime(this.line.level * strain, now, 0.07);
+      this.line.rate?.setTargetAtTime(.70 + tension * .73, now, 0.085);
       this.line.pan?.setTargetAtTime(linePoint.pan * 0.78, now, 0.12);
-      if (this.spool) this.spool.gain.setTargetAtTime(this.spool.level * payingOut, now, 0.075);
+      if (this.spool) {
+        this.spool.gain.setTargetAtTime(this.spool.level * payingOut * (.74 + .26 * tension), now, 0.075);
+        this.spool.rate?.setTargetAtTime(.72 + payingOut * .83 + tension * .34, now, .075);
+      }
     }
   }
 

@@ -286,6 +286,13 @@ test('重鱼冲刺时持续放线降张力，已有松线时可持续收回，�
   const control = openHeavy();
   const active = openHeavy();
   for (const sim of [control, active]) {
+    const warnedAt = sim.state.events.find(event => event.type === 'fish-charge')?.time;
+    assert.ok(Number.isFinite(warnedAt));
+    for (let frame = 0; frame < 48 && sim.state.fish.mode === 'charge'; frame++) {
+      sim.step({ brace: true }, dt);
+    }
+    assert.equal(sim.state.fish.mode, 'run');
+    assert.ok(sim.state.elapsed - warnedAt >= .60);
     for (let frame = 0; frame < 45; frame++) {
       sim.step({ reel: -1, brace: true, rodY: Math.min(.03, .77 - sim.state.rod.pitch) }, dt);
     }

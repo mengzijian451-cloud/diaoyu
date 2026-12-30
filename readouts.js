@@ -10,12 +10,14 @@
     const curve = (x) => h * (0.70 - 0.34 * Math.sin(x * Math.PI));
     const t = Math.max(0, Math.min(1, ratio));
     const gradient = ctx.createLinearGradient(start, 0, start + span, 0);
-    gradient.addColorStop(0, '#070f16');
-    gradient.addColorStop(0.16, '#233e31');
-    gradient.addColorStop(0.38, '#2f9a52');
-    gradient.addColorStop(0.68, '#76e154');
-    gradient.addColorStop(0.79, '#e9b344');
-    gradient.addColorStop(1, '#af3827');
+    gradient.addColorStop(0, '#1d7356');
+    gradient.addColorStop(.4, '#54ca77');
+    gradient.addColorStop(.4, '#c8d85a');
+    gradient.addColorStop(.75, '#ead05b');
+    gradient.addColorStop(.75, '#efad55');
+    gradient.addColorStop(.90, '#e98d48');
+    gradient.addColorStop(.90, '#db5a49');
+    gradient.addColorStop(1, '#b93d3e');
     ctx.lineCap = 'round';
     ctx.beginPath();
     for (let i = 0; i <= 76; i += 1) {
@@ -31,7 +33,7 @@
     const x = start + span * t;
     const y = curve(t);
     ctx.beginPath(); ctx.moveTo(x, y - 14); ctx.lineTo(x, y + 14);
-    ctx.strokeStyle = '#d0ffe7'; ctx.lineWidth = 3.5; ctx.shadowBlur = 12; ctx.shadowColor = '#79ffc6'; ctx.stroke();
+    ctx.strokeStyle = '#ffffe8'; ctx.lineWidth = 3.5; ctx.shadowBlur = 12; ctx.shadowColor = t >= .90 ? '#ffd29e' : '#79ffc6'; ctx.stroke();
     ctx.beginPath(); ctx.arc(x, y - 13, 4, 0, Math.PI * 2); ctx.fillStyle = '#effff5'; ctx.fill();
     ctx.shadowBlur = 0;
   }

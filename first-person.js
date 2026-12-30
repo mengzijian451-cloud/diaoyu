@@ -1578,7 +1578,12 @@
       const age = elapsed - wake.at;
       if (age < 0 || elapsed >= wake.fadeAt) continue;
       const { intensity, angle } = wake;
-      const alpha = (1 - age / (wake.fadeAt - wake.at)) ** 1.45 * intensity * .68;
+      const chargeTime = wake.mode === 'charge' ? wake.charge?.endsAt - wake.at : 0;
+      const charging = chargeTime > 0;
+      const gathering = charging ? clamp(age / chargeTime, 0, 1) : 0;
+      const trail = (1 - age / (wake.fadeAt - wake.at)) ** 1.45;
+      const alpha = charging ? intensity * (.37 + .29 * gathering) * (1 - clamp((age - chargeTime) /
+        Math.max(.04, wake.fadeAt - wake.at - chargeTime), 0, 1)) : trail * intensity * .68;
       if (alpha < .025) continue;
       const tail = globalThis.FishingFishMesh?.tail?.(wake, undefined, { reducedMotion }) ?? wake;
       const forwardX = Math.cos(angle);
@@ -1589,26 +1594,35 @@
       const crest = project(camera, x, y, .07);
       if (!crest || crest.depth > 320 || crest.x < -54 || crest.x > camera.width + 54
         || crest.y < -34 || crest.y > camera.height + 34) continue;
-      const along = 3.0 + intensity * 2.6 + spread * 6.8;
-      const across = .9 + intensity * 1.8 + spread * 4.0;
+      const along = 3.0 + intensity * 2.6 + spread * 6.8 + (charging ? 2.85 : 0);
+      const across = .9 + intensity * 1.8 + spread * 4.0 + (charging ? .90 : 0);
       const wavePoint = (back, side) => project(camera, x - forwardX * back - forwardY * side,
         y - forwardY * back + forwardX * side, .07);
-      ctx.beginPath();
-      for (const side of [-1, 1]) {
-        const start = wavePoint(.45, side * .18);
-        const curve = wavePoint(along * .52, side * across * .28);
-        const end = wavePoint(along, side * across);
-        if (!start || !curve || !end) continue;
-        ctx.moveTo(start.x, start.y);
-        ctx.quadraticCurveTo(curve.x, curve.y, end.x, end.y);
-      }
-      const width = clamp(camera.focal / crest.depth * .11, .46, 1.55);
+      const traceWake = (back, extent) => {
+        ctx.beginPath();
+        for (const side of [-1, 1]) {
+          const start = wavePoint(back + .45, side * .18);
+          const curve = wavePoint(back + along * extent * .52, side * across * extent * .28);
+          const end = wavePoint(back + along * extent, side * across * extent);
+          if (!start || !curve || !end) continue;
+          ctx.moveTo(start.x, start.y);
+          ctx.quadraticCurveTo(curve.x, curve.y, end.x, end.y);
+        }
+      };
+      traceWake(0, 1);
+      const width = charging ? clamp(camera.focal / crest.depth * .16, .80, 1.65) : clamp(camera.focal / crest.depth * .11, .46, 1.55);
       ctx.lineWidth = width + .65;
       ctx.strokeStyle = `rgba(23,68,61,${alpha * .56})`;
       ctx.stroke();
       ctx.lineWidth = width;
       ctx.strokeStyle = `rgba(224,245,223,${alpha})`;
       ctx.stroke();
+      if (charging) {
+        traceWake(3.2 + spread * 2, .79);
+        ctx.lineWidth = width * .66;
+        ctx.strokeStyle = `rgba(224,245,223,${alpha * .47})`;
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }

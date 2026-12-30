@@ -92,8 +92,9 @@
   }
 
   function stepView(camera, controls, player, target, eye, dt, heldLine) {
-    const lookX = controls.lookX ?? 0;
-    const lookY = controls.lookY ?? 0;
+    const held = Boolean(controls.holdCamera);
+    const lookX = held ? 0 : controls.lookX ?? 0;
+    const lookY = held ? 0 : controls.lookY ?? 0;
     const guide = updateLineView(camera, player, heldLine, dt);
     const turn = constrainedTurn(camera, guide, lookX, lookY);
     const moving = Math.hypot(controls.moveX, controls.moveY) > 0.035;
@@ -110,8 +111,8 @@
     lookSwing.x = clamp(lookSwing.x * settle + turn.yaw * 0.62, -0.22, 0.22);
     lookSwing.y = clamp(lookSwing.y * settle + turn.pitch * 0.62, -0.22, 0.22);
     camera.lookSwing = lookSwing;
-    camera.manualPause = manual ? 0.20 : Math.max(0, (camera.manualPause ?? 0) - dt);
-    camera.tracking = Boolean(controls.track && target && !camera.manualPause);
+    camera.manualPause = held ? 0.12 : manual ? 0.20 : Math.max(0, (camera.manualPause ?? 0) - dt);
+    camera.tracking = Boolean(!held && (controls.track || controls.focusCast) && target && !camera.manualPause);
 
     if (camera.tracking) {
       const dx = target.x - player.x;
@@ -126,7 +127,7 @@
       }
     }
 
-    camera.pitch = clamp(camera.pitch, lowerPitch, upperPitch);
+    if (!held) camera.pitch = clamp(camera.pitch, lowerPitch, upperPitch);
     const bearing = camera.strideYaw ?? camera.yaw;
     const east = Math.cos(bearing);
     const south = Math.sin(bearing);

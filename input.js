@@ -16,7 +16,8 @@
   const gamepadActions = [[3, 'net'], [2, 'equipment'], [0, 'cast'], [1, 'retrieve'], [5, 'rest'], [8, 'view'], [11, 'bait']];
   const dragActions = [[14, -0.05], [15, 0.05]];
   const centered = { x: 0, y: 0 };
-  const idleInput = { moveX: 0, moveY: 0, reel: 0, brace: false, dive: false, track: false, rodX: 0, rodY: 0, lookX: 0, lookY: 0, rodManipulating: false };
+  const idleInput = { moveX: 0, moveY: 0, reel: 0, brace: false, dive: false, track: false, focusCast: false, holdCamera: false,
+    rodX: 0, rodY: 0, lookX: 0, lookY: 0, rodManipulating: false };
   const idleGamepad = { move: centered, rod: centered, reel: 0, brace: false, dive: false, rodHeld: false, track: false };
   const stickDeadzone = 0.18;
   const rodRadiansPerSecond = 2.8;
@@ -79,7 +80,11 @@
       this.gamepadRodHeld = false;
       this.gamepadNeedsNeutral = false;
       this.gamepadUnavailable = false;
-      this.options = { sensitivity: 1, invertY: false, toggleBrace: false };
+      this.options = { sensitivity: 1, invertY: false, toggleBrace: false, vibration: true };
+      this.actuator = null;
+      this.lastRumbleAt = -Infinity;
+      this.rumbleEndAt = -Infinity;
+      this.feedbackMode = null;
       this.braceLatched = false;
       this.suspended = false;
 
@@ -112,6 +117,7 @@
       canvas.addEventListener('pointerdown', event => this.pointerDown(event));
       mouseSurface.addEventListener('mousedown', event => this.mouseDown(event));
       window.addEventListener('pointerup', event => this.pointerUp(event));
+      window.addEventListener('mouseup', event => this.pointerUp(event));
       canvas.addEventListener('pointermove', event => this.pointerMove(event));
       canvas.addEventListener('wheel', event => this.wheel(event), { passive: false });
       mouseSurface.addEventListener('contextmenu', event => event.preventDefault());
@@ -138,7 +144,7 @@
         return;
       }
       if (this.hadPointerLock && !locked) this.clear();
-      else this.mouseAnchor = null;
+      else this.clearPointer();
       this.hadPointerLock = locked;
     }
 
@@ -163,6 +169,9 @@
         this.canvas.focus({ preventScroll: true });
         this.mouseLookX = 0;
         this.mouseLookY = 0;
+        if (this.getView() === 'first' && !this.locked && event.isTrusted !== false && Number.isFinite(event.pointerId)) {
+          this.canvas.setPointerCapture?.(event.pointerId);
+        }
       }
       this.pointerButtons = event.buttons;
       this.device = 'keyboard';
@@ -188,11 +197,23 @@
 
     pointerUp(event) {
       if (event.pointerType === 'touch') return;
+      const releasedRod = Boolean(this.pointerButtons & 1) && !(event.buttons & 1);
       this.pointerButtons = event.buttons;
+      if (releasedRod && !this.locked && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+        this.mouseAnchor = this.pointerAnchor(event, this.canvas.getBoundingClientRect());
+      }
     }
 
     mouseDown(event) {
-      if (event.button !== 2 || this.suspended || document.hidden) return;
+      if (this.suspended || document.hidden) return;
+      if (this.getView() === 'first' && event.target === this.canvas && (event.button === 0 || event.button === 1)) {
+        this.pointerButtons = event.buttons;
+        this.mouseLookX = 0;
+        this.mouseLookY = 0;
+        if (!this.locked) this.mouseAnchor = this.pointerAnchor(event, this.canvas.getBoundingClientRect());
+        if (event.button === 1) event.preventDefault();
+      }
+      if (event.button !== 2) return;
       event.preventDefault();
       this.device = 'keyboard';
       this.onAction('net');
@@ -224,7 +245,7 @@
       this.mouseAim = null;
     }
 
-    setOptions({ sensitivity, invertY, toggleBrace } = {}) {
+    setOptions({ sensitivity, invertY, toggleBrace, vibration } = {}) {
       if (Number.isFinite(sensitivity)) this.options.sensitivity = clamp(sensitivity, 0.35, 2.2);
       if (typeof invertY === 'boolean') this.options.invertY = invertY;
       if (typeof toggleBrace === 'boolean' && toggleBrace !== this.options.toggleBrace) {
@@ -232,6 +253,10 @@
         this.braceLatched = false;
         this.keys.delete('Space');
         this.gamepadNeedsNeutral = this.gamepadIndex !== null;
+      }
+      if (typeof vibration === 'boolean') {
+        this.options.vibration = vibration;
+        if (!vibration) this.stopFeedback();
       }
     }
 
@@ -322,6 +347,42 @@
       this.gamepadCastAt = null;
       this.gamepadNeedsNeutral = this.gamepadIndex !== null;
       this.braceLatched = false;
+      this.stopFeedback();
+    }
+
+    stopFeedback() {
+      if (performance.now() < this.rumbleEndAt) {
+        try { this.actuator?.reset?.()?.catch(() => {}); } catch { /* An inactive page can reject reset. */ }
+      }
+      this.lastRumbleAt = -Infinity;
+      this.rumbleEndAt = -Infinity;
+      this.feedbackMode = null;
+    }
+
+    feedback(state, enabled = true) {
+      if (!enabled || !this.options.vibration || this.device !== 'gamepad' || this.suspended || document.hidden
+        || state.phase !== 'fight' || !this.actuator?.playEffect) {
+        this.stopFeedback();
+        return;
+      }
+      const mode = state.fish?.mode;
+      const startedRun = mode === 'run' && this.feedbackMode !== mode;
+      this.feedbackMode = mode;
+      const ratio = clamp(state.line?.ratio ?? state.line?.tension ?? 0, 0, 1);
+      if (!startedRun && ratio < .40) return;
+      const danger = ratio >= .90;
+      const now = performance.now();
+      const interval = danger ? 118 : 220;
+      if (!startedRun && now - this.lastRumbleAt < interval) return;
+      const load = clamp((ratio - .40) / .60, 0, 1);
+      const duration = startedRun ? 106 : danger ? 66 : 57;
+      const strongMagnitude = startedRun ? .56 + load * .24 : .07 + load * (danger ? .30 : .26);
+      const weakMagnitude = danger ? .70 + load * .24 : .06 + load * .40;
+      this.lastRumbleAt = now;
+      this.rumbleEndAt = now + duration;
+      try {
+        this.actuator.playEffect('dual-rumble', { duration, startDelay: 0, strongMagnitude, weakMagnitude })?.catch(() => {});
+      } catch { /* An unsupported actuator leaves audio and visual cues in place. */ }
     }
 
     readGamepad() {
@@ -338,6 +399,8 @@
       const pad = standardPads.find(candidate => candidate.index === this.gamepadIndex) ?? standardPads[0];
       if (!pad) {
         if (this.gamepadIndex !== null && this.device === 'gamepad') this.braceLatched = false;
+        this.stopFeedback();
+        this.actuator = null;
         this.gamepadIndex = null;
         this.gamepadHeld.clear();
         this.gamepadBraceHeld = false;
@@ -347,12 +410,15 @@
         return idleGamepad;
       }
       if (pad.index !== this.gamepadIndex) {
+        this.stopFeedback();
         this.gamepadHeld.clear();
         this.gamepadBraceHeld = false;
         this.gamepadRodHeld = false;
         this.gamepadCastAt = null;
       }
       this.gamepadIndex = pad.index;
+      const actuator = pad.vibrationActuator;
+      this.actuator = !actuator?.effects || actuator.effects.includes('dual-rumble') ? actuator : null;
 
       const move = stick(pad.axes[0], pad.axes[1]);
       const rod = stick(pad.axes[2], -(pad.axes[3] ?? 0));
@@ -442,6 +508,7 @@
       const rodSpeed = rodRadiansPerSecond * dt * (keyAdjustingRod ? 1 : sensitivity);
       const lookSpeed = lookRadiansPerSecond * dt * sensitivity;
       const looking = firstPerson && !(this.pointerButtons & 1);
+      const finishingRodDrag = Boolean((this.mouseRodX || this.mouseRodY) && !this.mouseLookX && !this.mouseLookY);
       const reeling = reelKeys.some(key => keys.has(key)) ? direction(keys.has('PageUp'), keys.has('PageDown')) : gamepad.reel;
       const result = {
         moveX: move.x,
@@ -450,6 +517,8 @@
         brace: this.options.toggleBrace ? this.braceLatched : keys.has('Space') || gamepad.brace,
         dive: keys.has('KeyZ') || gamepad.dive,
         track: firstPerson && (trackKeys.some(key => keys.has(key)) || gamepad.track),
+        focusCast: firstPerson && Boolean(this.pointerButtons & 4),
+        holdCamera: firstPerson && (Boolean(this.pointerButtons & 1) || gamepadAdjustingRod || finishingRodDrag),
         rodX: controllingRod ? rod.x * rodSpeed + this.mouseRodX * sensitivity : 0,
         rodY: controllingRod ? rod.y * rodSpeed * (keyAdjustingRod ? 1 : invert) + this.mouseRodY * sensitivity * invert : 0,
         lookX: looking ? look.x * lookSpeed + this.mouseLookX * sensitivity : 0,

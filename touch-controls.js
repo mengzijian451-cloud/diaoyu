@@ -39,6 +39,9 @@
         else this.onAction('retrieve');
       });
       this.bindTap(c.track, () => this.setTracking(!this.tracking));
+      this.bindTap(c['drag-toggle'], () => this.setDragPanel(!this.dragPanel));
+      this.bindTap(c['drag-loose'], () => this.onAction('drag', { amount: -.05 }));
+      this.bindTap(c['drag-tight'], () => this.onAction('drag', { amount: .05 }));
       this.bindGesture(c.move, {
         start: event => { this.moveBounds = c.move.getBoundingClientRect(); this.moveStick(event); },
         move: event => this.moveStick(event),
@@ -251,8 +254,14 @@
       this.controls.track.setAttribute('aria-pressed', String(on));
     }
 
+    setDragPanel(open) {
+      this.dragPanel = open;
+      this.controls['drag-actions'].hidden = !open;
+      this.controls['drag-toggle'].setAttribute('aria-expanded', String(open));
+    }
+
     setScene({ phase, prepared, equipped, stock, rodDropped, canPickUp, swimming, canDive, surveying, map,
-      compared, reeling, netBusy, netReady }) {
+      compared, reeling, netBusy, netReady = phase === 'fight', allowEarlyStrike, showStrike = true }) {
       if (!this.visible) return;
       if (this.swimming !== swimming) this.releaseStance();
       this.swimming = swimming;
@@ -260,17 +269,20 @@
       const ready = phase === 'ready';
       const fishing = phase === 'waiting' || phase === 'bite' || phase === 'fight';
       const canGear = ready && !surveying && (!swimming || canPickUp);
+      const canCast = !surveying && !swimming && (ready ? equipped && prepared : showStrike && (phase === 'bite' || allowEarlyStrike));
+      const canNet = phase === 'fight' && netReady && !netBusy && !swimming;
       Object.assign(this, { compared, equipped, stowing: ready && equipped && !swimming && !compared });
       const set = (element, label, enabled) => {
         if (element.textContent !== label) element.textContent = label;
-        if (element.disabled === enabled) element.disabled = !enabled;
+        if (Boolean(element.disabled) === Boolean(enabled)) element.disabled = !enabled;
       };
       set(c.gear, rodDropped ? '捞回竿' : equipped ? (compared ? '收起竿' : '换竿') : '取竿', canGear);
       set(c.bait, '换饵', canGear && !compared && !swimming);
       set(c.hook, prepared ? '已挂饵' : '挂饵', canGear && equipped && !prepared && !swimming);
-      set(c.cast, ready ? '抛竿' : '提竿', !surveying && !swimming && (ready ? equipped && prepared : phase === 'waiting' || phase === 'bite'));
-      set(c.net, '抄网', phase === 'fight' && !netBusy);
-      c.net.classList.toggle('primary', netReady && !netBusy);
+      set(c.cast, ready ? '抛竿' : '提竿', canCast);
+      c.cast.classList.toggle('primary', Boolean(canCast && (ready || phase === 'bite')));
+      set(c.net, '抄网', canNet);
+      c.net.classList.toggle('primary', canNet);
       set(c.stop, swimming ? '松竿' : this.stowing ? '收起竿' : '收竿', !surveying && (swimming ? equipped : fishing || phase === 'casting' || this.stowing));
       const canStance = swimming ? canDive : phase === 'fight';
       if (!canStance) this.releaseStance();
@@ -295,18 +307,27 @@
         this.swipes.look.queued.x = this.swipes.look.queued.y = 0;
       }
       c.drag.hidden = map;
-      c['rod-drag'].hidden = map;
+      c['rod-drag'].hidden = !canRod;
       c.track.hidden = !fishing || map || surveying;
       if (c.track.hidden) this.setTracking(false);
-      c.reel.hidden = surveying || !stock;
+      c.reel.hidden = surveying || !stock || !reeling;
+      c['drag-toggle'].hidden = c.reel.hidden || phase !== 'fight';
+      if (c['drag-toggle'].hidden && this.dragPanel) this.setDragPanel(false);
       if (!reeling || c.reel.hidden) {
         for (const release of this.releaseReels) release();
         this.queuedReel = 0;
       }
       c['retrieve-line'].disabled = !reeling;
       c['feed-line'].disabled = !reeling;
-      c.catch.hidden = surveying;
-      c['gear-row'].hidden = surveying;
+      c.cast.hidden = !canCast;
+      c.net.hidden = !canNet;
+      c.catch.hidden = !canCast && !canNet;
+      c.gear.hidden = !canGear;
+      c.bait.hidden = c.bait.disabled;
+      c.hook.hidden = c.hook.disabled;
+      c['gear-row'].hidden = c.gear.hidden && c.bait.hidden && c.hook.hidden;
+      c.stance.hidden = c.stance.disabled;
+      c.stop.hidden = c.stop.disabled;
     }
 
     clear() {
@@ -314,6 +335,7 @@
       for (const swipe of Object.values(this.swipes)) swipe.queued = { x: 0, y: 0 };
       this.queuedReel = 0;
       this.setTracking(false);
+      this.setDragPanel(false);
       this.braceLatched = false;
     }
 

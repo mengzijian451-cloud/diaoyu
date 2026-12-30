@@ -43,6 +43,48 @@ test('岸风音量随遮挡变化并指向上风侧，下潜能减弱同一片�
   assert.equal(weatherSound({ id: 'clear' }, 1, ear, 0, false).rainGain, 0);
 });
 
+test('遛鱼张力推动绷线音和出线音变化，断线前预警带迟滞，鱼蓄势定位且只响一次', () => {
+  const audio = new SpatialAudio();
+  const shots = [];
+  const samples = () => ({ values: [], setTargetAtTime(value) { this.values.push(value); } });
+  const signal = () => ({ gain: samples(), pan: samples(), rate: samples(), level: 1 });
+  const world = { sample: () => ({ current: { x: 0, y: 0 } }) };
+  const point = { x: 50, y: 92 };
+  const state = { player: { x: 40, y: 65 }, fish: point, phase: 'fight', events: [], line: {}, elapsed: 1 };
+  Object.assign(audio, {
+    active: true, context: { state: 'running', currentTime: 0 }, filter: { frequency: samples() },
+    wind: signal(), water: signal(), line: signal(),
+    startVoice: signal, oneShot: (name, origin) => shots.push([name, origin]),
+  });
+  const step = (ratio, reelRate = 0) => {
+    state.elapsed += .21;
+    state.line = { ratio, reelRate, reelMode: reelRate > 0 ? 'drag' : null, waterPoint: point };
+    audio.context.currentTime = state.elapsed;
+    audio.update(state, world, 0, .21);
+  };
+  step(.25);
+  step(.53, .18);
+  state.events.push({ type: 'fish-charge', point, duration: .60 });
+  step(.72, .55);
+  step(.91, 1.02);
+  assert.deepEqual(shots, [['chargeWake', point], ['lineCreak', point]]);
+  assert.deepEqual(audio.line.gain.values.slice(0, 1), [0]);
+  for (const values of [audio.line.gain.values, audio.line.rate.values, audio.spool.gain.values, audio.spool.rate.values]) {
+    assert.ok(values.every((value, index) => !index || value > values[index - 1]));
+  }
+  step(.88);
+  step(.94);
+  assert.equal(shots.length, 2);
+  step(.80);
+  step(.94);
+  assert.deepEqual(shots.at(-1), ['lineCreak', point]);
+  assert.equal(shots.length, 3);
+  state.phase = 'ready';
+  step(.55);
+  assert.equal(audio.line.gain.values.at(-1), 0);
+  assert.equal(audio.spool.gain.values.at(-1), 0);
+});
+
 test('耳部浸水时高频、雨风与水底声随眼高连续改变', () => {
   const audio = new SpatialAudio();
   const meter = () => ({ values: [], setTargetAtTime(value) { this.values.push(value); } });

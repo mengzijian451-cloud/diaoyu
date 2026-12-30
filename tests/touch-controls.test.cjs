@@ -37,8 +37,9 @@ function harness() {
   const scope = { window, document: new EventTarget(), matchMedia: () => ({ matches: true }) };
   vm.runInNewContext(source, scope);
   const actions = [];
+  const payloads = [];
   const touch = new scope.FishingTouchControls.TouchControls(root, {
-    onAction: action => actions.push(action),
+    onAction: (action, payload) => { actions.push(action); payloads.push(payload); },
     options: () => ({ sensitivity: 1 }),
   });
   touch.setActive(true);
@@ -46,7 +47,7 @@ function harness() {
     phase: 'fight', prepared: true, equipped: true, stock: 30, reeling: true, ...override,
   });
   scene();
-  return { canvas, nodes, touch, scene, window, actions };
+  return { canvas, nodes, touch, scene, window, actions, payloads };
 }
 
 function pointer(node, type, id, x = 50, y = 50) {
@@ -55,6 +56,34 @@ function pointer(node, type, id, x = 50, y = 50) {
   });
   node.dispatchEvent(event);
 }
+
+test('阶段变化只提供可用的触屏动作，调泄力不释放左侧摇杆', () => {
+  const { nodes, touch, actions, payloads, scene } = harness();
+  scene({ phase: 'ready', equipped: false, prepared: false, reeling: false });
+  assert.equal(nodes.gear.hidden, false);
+  assert.equal(nodes.hook.hidden, true);
+  assert.equal(nodes.cast.hidden, true);
+  scene({ phase: 'waiting', netReady: false, reeling: false });
+  assert.equal(nodes.cast.hidden, true);
+  assert.equal(nodes.stop.hidden, false);
+  scene({ phase: 'bite', showStrike: false });
+  assert.equal(nodes.cast.hidden, true);
+  scene({ phase: 'bite' });
+  assert.equal(nodes.cast.hidden, false);
+  scene({ phase: 'fight', netReady: false });
+  assert.equal(nodes.net.hidden, true);
+  pointer(nodes.move, 'pointerdown', 1, 76);
+  pointer(nodes['drag-toggle'], 'pointerdown', 2);
+  pointer(nodes['drag-toggle'], 'pointerup', 2);
+  pointer(nodes['drag-loose'], 'pointerdown', 3);
+  pointer(nodes['drag-loose'], 'pointerup', 3);
+  assert.deepEqual(actions, ['drag']);
+  assert.equal(payloads[0].amount, -.05);
+  assert.ok(touch.consume().moveX > .5);
+  scene({ phase: 'fight', netBusy: true, reeling: false });
+  assert.equal(nodes['drag-actions'].hidden, true);
+  assert.ok(touch.consume().moveX > .5);
+});
 
 test('触屏走位期间，转头和控竿各自响应，快速抬竿不会在单帧截断', () => {
   const { nodes, touch } = harness();

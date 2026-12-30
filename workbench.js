@@ -8,14 +8,14 @@
     settings: ['设置', 'SETTINGS'],
   };
   const slots = { rod: '鱼竿', leader: '子线', hook: '鱼钩', reel: '渔轮', float: '浮漂', depth: '钓层', mainLine: '主线' };
-  const rigArt = { rod: [473, 290], leader: [473, 584], hook: [473, 883], reel: [473, 1173] };
+  const rigArt = new Set(['rod', 'leader', 'hook', 'reel']);
   const raw = [
-    { id: 'corn', name: '玉米', note: '甜香', color: '#c9a653', crop: [224, 378, 309, 205], sweet: .84, bind: .22, cloud: .30, grain: .74 },
-    { id: 'flour', name: '面粉', note: '黏合', color: '#aeab81', crop: [620, 379, 275, 198], sweet: .07, bind: .96, cloud: .25, grain: .14 },
-    { id: 'loach', name: '泥鳅', note: '腥浓', color: '#7d6941', crop: [962, 378, 318, 195], fishy: 1, bind: .36, cloud: .35, grain: .66 },
-    { id: 'worm', name: '蚯蚓', note: '腥', color: '#994d37', crop: [226, 826, 298, 202], fishy: .92, bind: .31, cloud: .59, grain: .47 },
-    { id: 'sugar', name: '白糖', note: '增甜', color: '#c2bba1', crop: [624, 822, 258, 209], sweet: 1, bind: .37, cloud: .79, grain: .11 },
-    { id: 'flakes', name: '雪花粉', note: '雾化', color: '#aab5a7', crop: [973, 831, 302, 200], bind: .15, cloud: 1, grain: .21 },
+    { id: 'corn', name: '玉米', note: '甜香', color: '#c9a653', artSize: [309, 205], sweet: .84, bind: .22, cloud: .30, grain: .74 },
+    { id: 'flour', name: '面粉', note: '黏合', color: '#aeab81', artSize: [275, 198], sweet: .07, bind: .96, cloud: .25, grain: .14 },
+    { id: 'loach', name: '泥鳅', note: '腥浓', color: '#7d6941', artSize: [318, 195], fishy: 1, bind: .36, cloud: .35, grain: .66 },
+    { id: 'worm', name: '蚯蚓', note: '腥', color: '#994d37', artSize: [298, 202], fishy: .92, bind: .31, cloud: .59, grain: .47 },
+    { id: 'sugar', name: '白糖', note: '增甜', color: '#c2bba1', artSize: [258, 209], sweet: 1, bind: .37, cloud: .79, grain: .11 },
+    { id: 'flakes', name: '雪花粉', note: '雾化', color: '#aab5a7', artSize: [302, 200], bind: .15, cloud: 1, grain: .21 },
   ];
   const recipeDefaults = [
     { name: '玉米面团', values: { corn: 60, flour: 40 }, water: 10 },
@@ -56,20 +56,19 @@
     return node;
   }
 
-  // The supplied artwork is framed around the illustration region. UI text stays live HTML.
-  function art(number, x, y, width, height, label = '') {
-    const originalWidth = number === 7 ? 1536 : 2720;
-    const crop = element('div', 'wb-art');
-    crop.style.aspectRatio = `${width} / ${height}`;
+  function art(name, width, height, label = '') {
+    const frame = element('div', 'wb-art');
+    frame.style.aspectRatio = `${width} / ${height}`;
     const picture = element('img');
-    picture.src = `docs/${number}.jpg`;
+    picture.width = width;
+    picture.height = height;
     picture.alt = label;
     picture.draggable = false;
-    picture.style.setProperty('--art-w', `${originalWidth / width * 100}%`);
-    picture.style.setProperty('--art-x', `${-x / width * 100}%`);
-    picture.style.setProperty('--art-y', `${-y / height * 100}%`);
-    crop.append(picture);
-    return crop;
+    picture.loading = 'lazy';
+    picture.decoding = 'async';
+    picture.src = `assets/workbench-${name}.webp`;
+    frame.append(picture);
+    return frame;
   }
 
   function metric(label, tone = '') {
@@ -240,7 +239,7 @@
       this.gearBait = sim.state.bait;
       const layout = element('div', 'wb-gear-grid');
       const hero = element('div', 'wb-rod-hero');
-      hero.append(art(7, 65, 211, 339, 1245, '实物竿身细节'));
+      hero.append(art('rod-detail', 339, 1245, '实物竿身细节'));
       const equipment = element('section', 'wb-gear-list');
       const gearStats = element('section', 'wb-panel wb-diagnostic');
       gearStats.append(element('h2', '', '相性校验'));
@@ -276,7 +275,7 @@
       const order = ['rod', 'mainLine', 'leader', 'hook', 'reel', 'float', 'depth'];
       for (const slot of order.filter(key => catalog[key] && this.gearDraft[key] !== undefined)) {
         const label = element('label', 'wb-part');
-        const mark = rigArt[slot] ? art(7, ...rigArt[slot], 170, 170) : element('span', 'wb-part-symbol', slot === 'float' ? '│' : '≈');
+        const mark = rigArt.has(slot) ? art(slot, 170, 170) : element('span', 'wb-part-symbol', slot === 'float' ? '│' : '≈');
         const body = element('div', 'wb-part-copy');
         const title = element('strong', 'wb-part-label', slots[slot]);
         const select = element('select', 'wb-slot-select');
@@ -300,7 +299,7 @@
 
       if (!this.view.gearRows.some(row => row.slot === 'reel')) {
         const fixed = element('div', 'wb-part wb-fixed-line');
-        fixed.append(art(7, ...rigArt.reel, 170, 170), element('div', 'wb-fixed-copy'));
+        fixed.append(art('reel', 170, 170), element('div', 'wb-fixed-copy'));
         fixed.lastChild.append(element('strong', '', '固定线手竿'), element('small', '', '作钓线长随竿长确定'));
         equipment.append(fixed);
       }
@@ -412,7 +411,7 @@
       this.view.materials = [];
       for (const part of raw) {
         const card = element('article', 'wb-ingredient');
-        const picture = art(8, ...part.crop);
+        const picture = art(part.id, ...part.artSize);
         const add = button('＋', () => {
           this.mixDraft[part.id] = Math.min(100, amount(this.mixDraft[part.id]) + 10);
           this.refreshBait();
@@ -453,7 +452,7 @@
       const vessel = element('section', 'wb-panel wb-vessel');
       vessel.append(element('h2', '', '合成釜'));
       const bowl = element('div', 'wb-bowl');
-      const batch = art(8, 1700, 237, 571, 465, '合成釜中的饵团');
+      const batch = art('bowl', 571, 465, '合成釜中的饵团');
       const leading = element('output', 'wb-component wb-component-left');
       const trailing = element('output', 'wb-component wb-component-right');
       bowl.append(leading, batch, trailing);
@@ -635,7 +634,7 @@
     buildProfile() {
       const layout = element('div', 'wb-profile-grid');
       const portrait = element('section', 'wb-panel wb-portrait');
-      const figure = art(12, 191, 346, 900, 780, '湖畔持竿的钓手');
+      const figure = art('angler', 900, 780, '湖畔持竿的钓手');
       const badge = element('span', 'wb-portrait-badge');
       const bodyState = element('div', 'wb-body-state');
       const stamina = metric('当前体力');

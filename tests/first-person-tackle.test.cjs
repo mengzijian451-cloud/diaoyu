@@ -85,6 +85,26 @@ test('备钓时竿梢和垂下的短线随人物左右转头，俯视时线头�
   assert.ok(steep[0].y > 0 && steep[0].y < height);
 });
 
+test('高张力钓线只在钓点之间微振，端点、低动态画面与固定三岸对照保持原位', () => {
+  const view = { ...viewAt(0, -.29), showGuide: false, reducedMotion: false };
+  const fish = { x: 384, y: 354, depth: .28, weight: 1.36, angle: 0, mode: 'run' };
+  const waterPoint = { x: 348, y: 351, z: 0 };
+  const high = { ...readyState(0), mode: 'pond', phase: 'fight', elapsed: 6, fish, line: { ratio: .98, waterPoint } };
+  const still = lineInFrame(high, { ...view, reducedMotion: true });
+  const tensed = lineInFrame(high, view);
+  assert.ok(tensed.length > still.length);
+  assert.deepEqual(tensed[0], still[0]);
+  assert.deepEqual(tensed.at(-1), still.at(-1));
+  assert.deepEqual(still, tensed.filter(point => still.some(anchor => anchor.x === point.x && anchor.y === point.y)));
+  assert.notDeepEqual(tensed, lineInFrame(high, { ...view, time: view.time + .043 }));
+
+  const relaxed = { ...high, line: { ...high.line, ratio: .68 } };
+  assert.deepEqual(lineInFrame(relaxed, view), lineInFrame(relaxed, { ...view, time: 7 }));
+  const comparison = { ...high, mode: 'comparison', comparison: {} };
+  assert.deepEqual(lineInFrame(comparison, view), lineInFrame(comparison, { ...view, time: 7 }));
+  assert.deepEqual(lineInFrame(comparison, view), lineInFrame(comparison, { ...view, reducedMotion: true }));
+});
+
 test('抛竿开始时同一条线保留手持姿态，浮漂落水后保持世界位置', () => {
   const ready = readyState(0);
   const view = viewAt(0, -.2);
@@ -689,6 +709,15 @@ test('自然抄网从水下托鱼到收网时钓线不断开，竿梢连续回�
   } finally {
     mesh.draw = fishDraw;
   }
+});
+
+test('有固定落点的纺车轮教学也使用同一套实物网框', () => {
+  const view = { ...viewAt(0, -.28), world: { sample: () => ({ wet: true, depth: 1.4 }) } };
+  const state = { ...readyState(0), mode: 'pond', phase: 'fight', elapsed: 6, line: { ratio: .5 },
+    netMotion: { kind: 'water', x: 244, y: 326, z: -1.2, yaw: .08, tilt: .10, radiusX: 18, radiusY: 13, progress: .72 } };
+  const tutorial = { ...state, mode: 'tutorial', comparison: {} };
+  assert.deepEqual(strokesInFrame(tutorial, view, drawSubsurfaceLine), strokesInFrame(state, view, drawSubsurfaceLine));
+  assert.deepEqual(strokesInFrame(tutorial, view), strokesInFrame(state, view));
 });
 
 test('放流时湿手跟着原鱼的三维位置，水线分层且交回种群后不再画手持的鱼', () => {

@@ -6,6 +6,7 @@
   const ecology = globalThis.FishingEcology;
   const tackle = globalThis.FishingTackle;
   const demoUI = globalThis.FishingPondDemoUI;
+  const fieldHUD = globalThis.FishingFieldHUD;
   const fieldAudio = new globalThis.FishingPondAudio.SpatialAudio();
   const canvas = $('pond');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -22,6 +23,7 @@
   let pendingCatch = null;
   let choiceLocked = false;
   let trace = [];
+  let roundReview;
   let recording = true;
   let lastTrace = -1;
   let peak = 0;
@@ -38,6 +40,9 @@
   let fieldView = false;
   const demoReports = new Map();
   const isDemo = () => visit?.kind === 'comparison';
+  const isTutorial = () => visit?.kind === 'tutorial';
+  const guidedCast = () => isDemo() || isTutorial();
+  const endVisitPage = () => isDemo() ? 'demo' : isTutorial() ? 'home' : 'play';
   const isSwimming = player => globalThis.FishingAngler.isSwimming(player);
   const obstacleNames = { rock: '岩礁', log: '倒木', reed: '芦苇' };
   const lineSections = { main: '主线', leader: '子线', knot: '线结' };
@@ -80,6 +85,7 @@
   function save() {
     const session = visit?.session.simulation ?? simulation;
     if (session) {
+      if (!visit && session.state.phase === 'ready') profiles.applyServiceWear(career, session);
       career.profile = { ...session.profile };
       career.stamina = session.state.player.stamina;
       career.setup = { ...session.rig.setup };
@@ -129,9 +135,10 @@
 
   function startWorld(id, { drill = false, station } = {}) {
     const comparison = isDemo();
+    const tutorial = isTutorial();
     const profile = simulation?.profile ?? career.profile;
     const stamina = simulation?.state.player.stamina ?? career.stamina;
-    const naturalPond = id === 'pond' && !comparison && !drill;
+    const naturalPond = id === 'pond' && !comparison && !tutorial && !drill;
     const condition = naturalPond ? pondCondition(career.pondCondition).id : 'clear';
     const daypart = naturalPond ? pondDaypart(career.pondDaypart).id : 'dawn';
     if (simulation && world.id === id && (world.condition?.id ?? 'clear') === condition
@@ -140,11 +147,12 @@
       return;
     }
     if (!visit) simulation?.releaseFish();
-    world = comparison ? globalThis.FishingPondDemo.createWorld() : waters.createWorld(id, { condition, daypart });
+    world = tutorial ? globalThis.FishingPondDemo.createTutorialWorld()
+      : comparison ? globalThis.FishingPondDemo.createWorld() : waters.createWorld(id, { condition, daypart });
     input.world = world;
-    const mode = comparison ? 'comparison' : drill ? 'drill' : 'pond';
+    const mode = tutorial ? 'tutorial' : comparison ? 'comparison' : drill ? 'drill' : 'pond';
     simulation = new globalThis.FishingSimulation.Simulation(world, {
-      mode, requireSetup: true, profile: comparison ? undefined : profile, skill: mode === 'pond' ? career.skill : 0,
+      mode, requireSetup: true, profile: comparison || tutorial ? undefined : profile, skill: mode === 'pond' ? career.skill : 0,
     });
     const recommended = world.info.recommended;
     if (mode === 'pond') {
@@ -155,14 +163,15 @@
       const drag = keepKit && Number.isFinite(career.drag) ? career.drag : recommended?.drag;
       if (simulation.state.line.capacity && Number.isFinite(drag)) simulation.adjustDrag(drag - simulation.state.line.drag);
     }
-    if (comparison) {
-      simulation.reset(demoChoice);
+    if (comparison || tutorial) {
+      simulation.reset(comparison ? demoChoice : 'shore');
       castStyle = 'overhead';
       recording = true;
     } else {
       if (station) simulation.reset(station);
       simulation.state.player.stamina = Math.max(0, Math.min(stamina, simulation.state.player.staminaMax));
     }
+    if (!visit) profiles.applyServiceWear(career, simulation);
     mapRenderer = new globalThis.FishingScene.Renderer(canvas, world);
     perspective = new globalThis.FishingFirstPerson.Renderer(canvas, world);
     view = 'first';
@@ -175,6 +184,7 @@
 
   function resetTrace() {
     trace = [];
+    roundReview = globalThis.FishingAfterAction.create();
     peak = 0;
     lastTrace = -1;
     startedFight = 0;
@@ -187,14 +197,14 @@
     if (visit) endVisit();
     clearMotion();
     visit = { kind, session: { world, simulation, perspective, mapRenderer, camera, view,
-      trace, peak, lastTrace, recording, startedFight, resultAt, pendingCatch, choiceLocked } };
+      trace, roundReview, peak, lastTrace, recording, startedFight, resultAt, pendingCatch, choiceLocked } };
     startWorld(kind === 'survey' ? selected.id : 'pond', { drill: kind === 'drill' });
     route('play');
   }
 
   function endVisit() {
     clearMotion();
-    ({ world, simulation, perspective, mapRenderer, camera, view, trace, peak, lastTrace, recording,
+    ({ world, simulation, perspective, mapRenderer, camera, view, trace, roundReview, peak, lastTrace, recording,
       startedFight, resultAt, pendingCatch, choiceLocked } = visit.session);
     visit = null;
     input.world = world;
@@ -213,6 +223,7 @@
 
   function reset({ keepPosition = false, start = simulation.state.scenario } = {}) {
     simulation.reset(start, { keepPosition });
+    if (!visit) profiles.applyServiceWear(career, simulation);
     touchControls.clear();
     input.aim = null;
     resultAt = null;
@@ -220,10 +231,10 @@
     choiceLocked = false;
     hudBrace = false;
     auxiliary = {};
-    if (isDemo() && !keepPosition) {
+    if (guidedCast() && !keepPosition) {
       castStyle = 'overhead';
       resetTrace();
-    }
+    } else roundReview = globalThis.FishingAfterAction.create();
     if (!keepPosition) setCamera();
   }
 
@@ -254,13 +265,14 @@
     if (page === 'play') {
       const survey = visit?.kind === 'survey';
       $('play').dataset.survey = String(survey);
-      $('play').dataset.practice = String(visit?.kind === 'drill');
+      $('play').dataset.practice = String(visit?.kind === 'drill' || isTutorial());
       $('play').dataset.comparison = String(isDemo());
+      $('play').dataset.tutorial = String(isTutorial());
       $('end-visit').hidden = !visit;
-      text($('end-visit'), survey ? '返回选图' : isDemo() ? '换站位' : '结束练习');
+      text($('end-visit'), survey ? '返回选图' : isDemo() ? '换站位' : isTutorial() ? '结束教学' : '结束练习');
       $('demo-course').hidden = !isDemo();
       renderFieldOptions();
-      if (!isDemo()) $('demo-float').hidden = true;
+      if (!guidedCast()) $('demo-float').hidden = true;
       renderViewButton();
       canvas.focus({ preventScroll: true });
     }
@@ -440,7 +452,7 @@
   }
 
   function cast(target) {
-    if (!simulation.cast(target, isDemo() ? { style: castStyle } : undefined)) {
+    if (!simulation.cast(target, guidedCast() ? { style: castStyle } : undefined)) {
       notify(simulation.state.message);
       if (view === 'first' && isDemo()) canvas.focus({ preventScroll: true });
       return false;
@@ -459,7 +471,7 @@
       notify(retrieving ? simulation.state.message : stow ? '已收好鱼竿。' : '已取出' + simulation.rig.rod.name + '。' + mountingHint());
     } else {
       if (isSwimming(state.player)) { notify('站稳后再换竿。'); return; }
-      if (isDemo()) { notify('三岸对照使用同一套鱼竿。按 Shift＋E 可以收竿。'); return; }
+      if (guidedCast()) { notify('这一课用固定钓组。按 Shift＋E 可以收竿。'); return; }
       const kits = globalThis.FishingWorkbench.savedLoadouts(career);
       const rods = Object.keys(tackle.CATALOG.rod);
       const nextRod = rods[(rods.indexOf(simulation.rig.rod.id) + 1) % rods.length];
@@ -486,7 +498,7 @@
     const state = simulation.state;
     if (state.phase !== 'ready') { notify('先按 Q 收回钩线，再换饵。'); return; }
     if (isSwimming(state.player)) { notify('站稳后再换饵。'); return; }
-    if (isDemo()) { notify('三岸对照使用同一种玉米饵。'); return; }
+    if (guidedCast()) { notify('这场练习使用同一种玉米饵。'); return; }
     const baits = globalThis.FishingWorkbench.preparedBaits(career, state.bait);
     const index = baits.findIndex(bait => bait.id === state.bait.id && bait.name === state.bait.name);
     const next = baits[(index + 1) % baits.length];
@@ -555,7 +567,7 @@
           return;
         }
         const target = aimPoint();
-        if (isDemo()) {
+        if (guidedCast()) {
           if (nearDemoTarget(target)) cast(world.comparison.target);
           else notify('先用准星对准金色落点环，或点「看向落点」。');
           return;
@@ -595,7 +607,7 @@
     const heading = document.createElement('h2');
     const indexLabel = document.createElement('strong'); indexLabel.textContent=String(index+1).padStart(2,'0');
     heading.append(indexLabel,name + ' ' + sub);
-    const art=document.createElement('div');art.className='guide-tile';art.style.setProperty('--guide-x',[3.75,26.79,49.88,72.98,96.19][index]+'%');
+    const art=document.createElement('div');art.className='guide-tile';art.style.setProperty('--guide-x',`${index * 25}%`);
     const line=document.createElement('p');line.textContent=tip;
     card.append(heading,art,line);return card;
   }));
@@ -605,6 +617,26 @@
     const portion = Math.max(0,Math.min(1,current / max));
     bar.style.height=(portion * 100).toFixed(1)+'%';
     bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax',String(max));bar.setAttribute('aria-valuenow',String(Math.round(current)));
+  }
+
+  function renderShortcuts(stage, state, mobile, canPickUp, command) {
+    const host = $('capture-note');
+    const hints = mobile || view === 'map' || state.tutorial?.coach === 'watch' ? [] : fieldHUD.shortcuts(stage, {
+      reel: state.line.capacity > 0, dropped: Boolean(state.droppedRod), canPickUp,
+      held: state.player.equipped !== false, canDive: state.player.waterMode !== 'sinking',
+      guided: guidedCast(), gamepad: input.device === 'gamepad',
+    });
+    if (command && ['gear','bait','aim','bite','net-ready'].includes(stage)) hints.shift();
+    host.hidden = !hints.length;
+    const signature = JSON.stringify(hints);
+    if (host.dataset.keys === signature) return;
+    host.dataset.keys = signature;
+    host.replaceChildren(...hints.map(([key, label]) => {
+      const item = document.createElement('span'), cap = document.createElement('kbd');
+      cap.textContent = key;
+      item.append(cap, label);
+      return item;
+    }));
   }
 
   function renderHookDepth(state, preview, visible) {
@@ -637,6 +669,7 @@
       text(mouseLockButton, input.locked ? '解锁鼠标 Esc' : '锁定鼠标');
     }
     const comparison = isDemo();
+    const tutorial = isTutorial();
     const player = state.player;
     const swimming = isSwimming(player);
     const submerged = player.eyeOffsetM < 0;
@@ -648,17 +681,22 @@
     const dropKey = input.device === 'gamepad' ? 'B' : 'G';
     const isFish = ['fight','caught'].includes(state.phase) && state.fish;
     const land = world.sample(state.player.x, state.player.y);
-    const ratio = Math.max(0, state.line.tension ? state.line.ratio ?? state.line.tension : 0);
+    const ratio = Math.max(0, state.line.ratio ?? state.line.tension ?? 0);
     const round = Math.round(ratio * 100);
     const equipped = state.player.equipped !== false;
     const ready = state.phase === 'ready';
-    const shove = state.player.force;
+    const fighting = state.phase === 'fight';
+    const surveying = visit?.kind === 'survey';
+    const netReady = Boolean(state.canNet && netVisible());
+    const stage = fieldHUD.stage(state, { swimming, surveying, netReady });
+    const risk = !visit ? profiles.waterRisk(state, land) : '';
+    const riskBand = fieldHUD.tensionBand(ratio);
     const site = world.info;
     const condition = world.condition ?? site;
     const current = state.bobber ?? preview;
     const water = Number.isFinite(current?.x) && Number.isFinite(current?.y) ? world.sample(current.x,current.y) : null;
     const location = site.name + (water?.wet ? ' · ' + water.depth.toFixed(1) + 'm' : ' · ' + world.scenarios[state.scenario].name);
-    text($('play-location'), comparison ? site.name + ' · ' + world.scenarios[state.scenario].name :
+    text($('play-location'), tutorial ? '轮竿教学 · T‑01 鲤鱼' : comparison ? site.name + ' · ' + world.scenarios[state.scenario].name :
       location + (visit?.kind === 'drill' ? ' · 练习' : ''));
     $('play-condition').hidden = comparison || !world.condition || visit?.kind === 'drill';
     if (!$('play-condition').hidden) text($('play-condition'), condition.weather + ' · ' + condition.wind);
@@ -667,30 +705,40 @@
     $('play').dataset.emptyHanded = String(!equipped);
     $('play').dataset.waterborne = String(swimming);
     $('play').dataset.releaseView = String(state.phase === 'releasing');
+    $('play').dataset.fighting = String(fighting);
+    $('play').dataset.criticalLine = String(fighting && riskBand === 'critical');
     const canPickUpRod = simulation.canPickUpRod();
     touchControls.setScene({ phase: state.phase, prepared: state.baited, equipped, stock: state.line.capacity,
       rodDropped: Boolean(state.droppedRod), canPickUp: canPickUpRod, swimming, canDive: !sinking,
-      surveying: visit?.kind === 'survey', map: view === 'map', compared: comparison,
+      surveying, map: view === 'map', compared: guidedCast(),
       reeling: state.line.capacity > 0 && !state.netMotion?.stage && !state.netFinish?.stage
-        && ['waiting', 'bite', 'fight'].includes(state.phase),
+        && (['bite', 'fight'].includes(state.phase) || state.mode === 'pond' && state.phase === 'waiting'),
       netBusy: Boolean(state.netMotion || state.netFinish),
-      netReady: state.canNet && netVisible(),
+      netReady,
+      allowEarlyStrike: tutorial && state.phase === 'waiting' && state.bite === 'tap',
+      showStrike: state.tutorial?.coach !== 'watch',
     });
-    $('equip-field').hidden = !ready || (swimming && !equipped && !canPickUpRod) || visit?.kind === 'survey';
-    $('bait-field').hidden = !ready || swimming || !equipped || state.baited || visit?.kind === 'survey';
-    text($('equip-field'), equipped ? (comparison ? '收竿 Shift＋E' : '换竿 E') : state.droppedRod ? '捞回鱼竿 E' : '取出鱼竿 E');
+    $('equip-field').hidden = !ready || (swimming && !equipped && !canPickUpRod) || surveying;
+    $('bait-field').hidden = !ready || swimming || !equipped || state.baited || surveying;
+    $('service-tackle').hidden = Boolean(visit || !ready || land.wet || state.droppedRod ||
+      !Object.values(profiles.getTackleService(career, simulation)).some(wear => wear > 0));
+    text($('equip-field'), equipped ? (guidedCast() ? '收竿 Shift＋E' : '换竿 E') : state.droppedRod ? '捞回鱼竿 E' : '取出鱼竿 E');
     text($('gear-label'), equipped ? '手持钓组' : '预装钓组 · 空手');
     text($('bait-label'), state.baited || state.bobber || state.castMotion ? '钩饵' : ready && !comparison && !mobile ? '饵盒 · R 换饵' : '饵盒');
     text($('play-bait'), state.bait.name + ' · ' + (state.bobber ? state.baitRemaining < .04 ? '已化散' : '水下'
       : state.baited ? '已挂钩' : state.castMotion ? '抛投中' : '待挂'));
     renderHookDepth(state, preview, state.mode === 'pond' && !swimming && visit?.kind !== 'survey');
-    text($('play-footing'), land.terrain === 'deck' ? '脚踩木甲板'
+    text($('play-footing'), risk && !player.slipping ? '接近深水' : land.terrain === 'deck' ? '脚踩木甲板'
       : swimming ? '脚已离底 · 水深 ' + land.depth.toFixed(1) + ' m'
       : land.wet ? '涉水 · 水深 ' + land.depth.toFixed(1) + ' m' + (player.slipping ? ' · 打滑' : '') : '脚下稳固 · ' + condition.weather);
-    $('play-footing').dataset.danger=String(player.slipping || sinking);
+    $('play-footing').dataset.danger=String(player.slipping || sinking || Boolean(risk));
     $('water-hud').hidden = !swimming;
-    $('tension-hud').hidden = swimming && !lineIsOut();
-    $('fight-hud').hidden = swimming && !isFish;
+    $('tension-hud').hidden = !fighting;
+    $('fight-hud').hidden = !fighting;
+    const assist = $('control-steps').parentElement;
+    assist.hidden = mobile || !fighting || swimming || stage === 'netting';
+    $('control-reel').hidden = !state.line.capacity;
+    if (assist.hidden && assistPanel) controlsPanel('');
     $('water-hud').dataset.critical = String(player.stamina < 20);
     $('water-hud').dataset.lowAir = String(lowAir && !player.canBreathe);
     text($('water-status'), sinking ? waterStatus : waterStatus + ' · ' + gripLabel);
@@ -707,13 +755,13 @@
       : player.diveReleaseRequired ? (mobile ? '换气中 · 松开后可再潜' : '换气中 · 松开 Z 后可再潜') : '口鼻出水 · 换气');
     text($('control-steps').querySelector('span'), swimming ? '划水方向' : '走位较劲');
     $('demo-cast-style').hidden = !comparison || !ready || !equipped || swimming;
-    $('demo-recenter').hidden = !comparison || !ready || swimming || view !== 'first';
-    if (comparison) {
+    $('demo-recenter').hidden = !guidedCast() || !ready || swimming || view !== 'first';
+    if (guidedCast()) {
       demoUI.play(state);
       const side = castStyle === 'side';
       text($('demo-cast-style'), (side ? '低位侧抛' : '正抛') + (mobile ? '' : ' V'));
       $('demo-cast-style').setAttribute('aria-pressed', String(side));
-      if (land.wet && !swimming) text($('play-footing'), (land.terrain === 'mud' ? '湿泥浅滩' : '涉水') + ' · ' + land.depth.toFixed(2) + ' m' + (player.slipping ? ' · 打滑' : ''));
+      if (comparison && land.wet && !swimming) text($('play-footing'), (land.terrain === 'mud' ? '湿泥浅滩' : '涉水') + ' · ' + land.depth.toFixed(2) + ' m' + (player.slipping ? ' · 打滑' : ''));
     }
     if (visit?.kind === 'survey') {
       text($('scene-status'), swimming ? waterStatus : '第一人称看地图');
@@ -721,7 +769,7 @@
         : mobile ? '左侧摇杆走位，滑动右侧转头。' : '方向键走动 · 鼠标转头 · M 切换水域图');
       $('scene-status').closest('.scene-message').hidden = false;
       $('do-action').hidden = true;
-      $('capture-note').hidden = Boolean(input.locked || view === 'map');
+      renderShortcuts(stage, state, mobile, canPickUpRod);
       return;
     }
     text($('tension-title'), '张力 ' + (Number.isFinite(state.line.tensionNewtons)
@@ -731,20 +779,20 @@
     const contactName = obstacleNames[contact?.kind] ?? '障碍';
     const rubbingSection = lineSections[contact?.section];
     const slackMeters = (state.line.slackLength ?? 0) / tackle.UNITS_PER_METER;
-    const tensionNote = ratio > .95 ? '线组过载 · 顺势送竿'
+    const tensionNote = ratio >= .90 ? '接近断线 · 顺势送竿'
       : state.line.payingOut ? '泄力出线 · 平稳控竿'
       : state.phase === 'fight' && rubbingSection ? `${rubbingSection}擦${contactName} · 侧移或顺势松线`
       : state.phase === 'fight' && contact ? `擦到${contactName} · 侧移换线角`
-      : state.phase === 'fight' && slackMeters > .10 ? `线松 · 余 ${slackMeters.toFixed(2)} m`
-      : mobile ? '松线太久容易脱钩' : '线组负荷 · 长时间松线易脱钩';
+      : state.phase === 'fight' && slackMeters > .10 ? `线松 · 余 ${slackMeters.toFixed(2)} m` : '';
     text($('tension-note'), tensionNote);
+    $('tension-note').hidden = !tensionNote;
     const reelRate = Math.abs(state.line.reelRate ?? 0);
     const reelLabel = { retrieve: '正在收线', feed: '主动放线', drag: '渔轮泄力出线', cast: '抛投出线' }[state.line.reelMode];
     const reelStop = state.line.length <= 25.01 ? '已收到最短，稳住竿角'
       : state.line.length >= state.line.capacity - .01 ? '已到放线上限' : '线太紧，压竿或跟步卸力后再收';
     let spoolNote = state.line.reelMode === 'blocked' ? reelStop
       : reelLabel && reelRate > .01 ? reelLabel + ' · ' + reelRate.toFixed(2) + ' m/s' : '';
-    if (mobile && state.line.capacity > 0 && ['casting', 'waiting', 'bite', 'fight'].includes(state.phase)) {
+    if (mobile && state.line.capacity > 0 && fighting && (reelRate > .01 || tutorial)) {
       const outside = (state.line.length / tackle.UNITS_PER_METER).toFixed(1);
       const capacity = (state.line.capacity / tackle.UNITS_PER_METER).toFixed(0);
       const verb = { retrieve: '收线', feed: '放线', drag: '泄力', cast: '抛投出线' }[state.line.reelMode] ?? '出线';
@@ -752,14 +800,18 @@
     }
     $('reel-note').hidden = !spoolNote;
     text($('reel-note'), spoolNote);
-    $('load-note').hidden = state.phase !== 'fight' || !Number.isFinite(shove?.horizontalN);
-    if (!$('load-note').hidden) text($('load-note'), '水平拉力 ' + Math.round(shove.horizontalN) + ' N · ' +
-      (swimming ? '单手控竿 · ' + (submerged ? '水下竿动更慢' : '朝浅处划水') : '脚下承托 ' + Math.round(shove.supportN) + ' N'));
+    const wear = contact ? { leader: state.line.wear, main: state.line.mainWear, knot: state.line.knotWear }[contact.section] : 0;
+    $('load-note').hidden = !(fighting && contact && wear > .12 && ratio < .9);
+    if (!$('load-note').hidden) text($('load-note'), `${rubbingSection ?? '鱼线'}磨损 ${Math.round(wear * 100)}%`);
     meter('human-stamina',state.player.stamina,state.player.staminaMax);
-    meter('fish-stamina',isFish ? state.fish.stamina : 0,100);
+    const fishMeter = $('fish-stamina');
+    const fishLeft = isFish ? Math.max(0, Math.min(100, Math.round(state.fish.stamina))) : 0;
+    fishMeter.style.setProperty('--fish-left', `${fishLeft}%`);
+    fishMeter.setAttribute('aria-valuemin', '0');
+    fishMeter.setAttribute('aria-valuemax', '100');
+    fishMeter.setAttribute('aria-valuenow', String(fishLeft));
     text($('human-number'),Math.round(state.player.stamina));
-    text($('fish-number'),isFish ? Math.round(state.fish.stamina) : '—');
-    $('fight-progress').style.width=(isFish ? Math.max(0,100-state.fish.stamina) : 0)+'%';
+    text($('fish-number'), isFish ? `${fishLeft}%` : '—');
     const meters = units => (units / tackle.UNITS_PER_METER).toFixed(1) + ' m';
     const fishingLine = state.line.capacity ? ' · 出线 ' + meters(state.line.length) + ' · 余 ' + meters(state.line.capacity - state.line.length) : ' · 定长';
     const rigSummary=['竿　' + state.rig.rod.name,'子线　' + state.rig.leader.name,'钩　' + state.rig.hook.name,
@@ -772,7 +824,6 @@
       listed.replaceChildren(...rigSummary.map(content=>{const span=document.createElement('span');span.textContent=content;return span;}));
     }
     $('control-brace').setAttribute('aria-pressed',String(state.player.bracing));
-    $('capture-note').hidden=Boolean(input.locked || view==='map' || ['caught','lost','fallen'].includes(state.phase));
     const lastEvent = state.events.at(-1);
     const recentEvent = lastEvent && state.elapsed - lastEvent.time < 2.3 ? lastEvent : null;
     const justReturned = lastEvent?.type === 'cast-cancelled' && state.elapsed - lastEvent.time < 2;
@@ -815,6 +866,14 @@
             reeds:['鱼往草边钻', grassTip],
             tiring:['鱼开始力竭', '逐步抬竿把鱼引到近岸，等网够得到再右击鼠标。'] })[state.fish?.mode] ?? messages.fight;
       }
+    } else if (tutorial) {
+      messages.ready = ['瞄准金色落点', '用软竿和小纺车轮钓同一尾鲤鱼。对准水面后按 F 抛投。', '抛竿 F', 'cast'];
+      if (state.tutorial.coach === 'watch') messages.bite = ['看一次慢速提竿', '漂尾轻点时先等，连续下沉后再扬竿。下一口由你来。'];
+      else if (state.phase === 'bite') messages.bite = ['真口 · 漂尾连续下沉', '现在提竿，让钓线吃上力。', '提竿 F', 'cast'];
+      if (recentEvent?.type === 'early-strike') messages.waiting = ['提竿早了', recentEvent.text];
+      else if (recentEvent?.type === 'miss') messages.waiting = ['这一口错过了', recentEvent.text];
+      else if (state.tutorial.coach === 'queued') messages.waiting = ['示范即将开始', '先看一口慢速漂相，再亲手提下一竿。'];
+      else if (state.tutorial.coach === 'guided') messages.waiting = ['轮到你了', '等漂尾连续下沉再提竿。'];
     } else if (state.mode === 'pond') {
       if (state.phase === 'waiting' && state.bite !== 'spent') {
         const trial = state.bobber?.biteCue === 'tap' && state.bite === 'tap';
@@ -831,6 +890,10 @@
             : [short ? '这次没有刺中' : rising ? '漂尾稳稳抬高' : '漂尾下顿走漂',
               short ? recentEvent.text : '向上控竿，或立刻提竿。', '提竿 F', 'cast'];
       }
+    }
+    if (fighting && !comparison && !state.player.slipping && !state.netMotion && !state.netFinish && !netReady) {
+      const cue = fieldHUD.fightCue(state, ratio);
+      if (cue) messages.fight = cue;
     }
     if (state.phase === 'fight' && state.fish?.hanging) {
       messages.fight = state.netMotion ? ['抄网从下方托鱼', '保持竿角，让鱼身落入网袋。']
@@ -860,7 +923,12 @@
     if (swimming && equipped) waterMessage.push('松竿自救 ' + dropKey, 'drop-rod');
     else if (swimming && canPickUpRod) waterMessage.push('捞回鱼竿 E', 'equipment');
     const [status,tip,action,command] = (swimming ? waterMessage : messages[state.phase]) ?? ['',''];
-    $('scene-status').parentElement.parentElement.hidden = !status;
+    const card = $('scene-status').closest('.scene-message');
+    card.hidden = !status;
+    const perfect = state.tutorial?.window?.perfect;
+    card.dataset.cue = state.fish?.mode === 'charge' && fighting ? 'charge'
+      : state.phase === 'bite' && state.tutorial?.coach !== 'watch'
+        ? perfect && state.elapsed >= perfect.from && state.elapsed <= perfect.to ? 'peak' : 'take' : '';
     let instruction = tip;
     if (mobile) {
       instruction = String(tip ?? '').replace(/按 F 抛投/g, '点抛竿').replace(/按 F 提竿/g, '点提竿')
@@ -873,8 +941,13 @@
         .replace(/按住 Z 潜水/g, '按住「潜水」').replace(/按住 Z/g, '按住「潜水」')
         .replace(/松开 Z/g, '松开「潜水」').replace(/方向键/g, '摇杆');
     }
+    if (risk && !swimming && !player.slipping && stage !== 'netting') instruction = risk;
+    if (tutorial && fighting && state.tutorial.lastTiming === 'perfect' && state.fish?.mode === 'charge') {
+      instruction = '完美刺鱼。' + instruction;
+    }
     text($('scene-status'),status); text($('scene-instruction'),instruction);
     const button=$('do-action');button.hidden=!action;text(button,action||'');button.dataset.action=command||'';
+    renderShortcuts(stage, state, mobile, canPickUpRod, command);
   }
 
   function drawGame(now) {
@@ -882,7 +955,7 @@
     const aim=aimPoint();
     let preview = null;
     if (state.phase === 'ready') {
-      preview = isDemo() ? (nearDemoTarget(aim)
+      preview = guidedCast() ? (nearDemoTarget(aim)
         ? simulation.previewCast(world.comparison.target, { style: castStyle })
         : { valid:false, reason:'看向金色落点环，或点「看向落点」。' }) : simulation.previewCast(aim);
       if (view === 'first' && state.rod.manualAim) preview = { ...preview, manualAim: true, x: aim?.x, y: aim?.y };
@@ -908,8 +981,10 @@
     controls.brace ||= hudBrace;
     if (releasing) controls.track = true;
     if(view==='first') {
+      const focus = controls.focusCast ? state.bobber ?? state.castMotion?.to ?? world.suggestedCast[state.scenario]
+        : globalThis.FishingViewMotion.focusPoint(state);
       controls=globalThis.FishingViewMotion.stepView(camera,controls,state.player,
-        globalThis.FishingViewMotion.focusPoint(state),globalThis.FishingFirstPerson.eyeHeight(world,state.player)
+        focus,globalThis.FishingFirstPerson.eyeHeight(world,state.player)
           - (globalThis.FishingViewMotion.releaseCrouch?.(state) ?? 0),dt,state.player.equipped ? state : null);
       controls.viewYaw = camera.yaw;
       controls.viewPitch = camera.pitch;
@@ -926,9 +1001,11 @@
       return;
     }
     fieldAudio.update(state, world, camera.yaw, dt);
+    input.feedback(state, !reduced.matches);
     const finished = ['caught','lost','fallen'].includes(state.phase);
     const ending = wasFighting && finished ? state.outcome?.evidence : null;
     if (state.phase==='fight' || ending) {
+      roundReview.sample(state, dt, ending);
       if (startedFight===0) startedFight=state.elapsed;
       const tension=ending?.ratio ?? state.line.ratio ?? state.line.tension;
       peak=Math.max(peak,tension);
@@ -1003,14 +1080,68 @@
     const item=document.createElement('button');item.type='button';item.className='glass '+style;item.textContent=label;item.addEventListener('click',action);return item;
   }
 
+  function reviewCard(snapshot, comparison) {
+    if (!snapshot.sampleSeconds && !comparison?.best) return null;
+    const card = document.createElement('section');
+    card.className = 'fight-review';
+    const title = document.createElement('h2'); title.textContent = '本竿复盘';
+    const list = document.createElement('dl');
+    const force = value => Number.isFinite(value) ? `${Math.round(value)} N` : '—';
+    const percent = value => Number.isFinite(value) ? `${Math.round(value * 100)}%` : '—';
+    const seconds = value => `${value.toFixed(1)} 秒`;
+    const margin = Number.isFinite(snapshot.minMargin) && snapshot.minMargin < 0
+      ? `超限 ${percent(-snapshot.minMargin)}` : percent(snapshot.minMargin);
+    const rows = snapshot.sampleSeconds ? [
+      ['最大张力', force(snapshot.peakN)], ['最小断线余量', margin],
+      ['平均张力', force(snapshot.averageN)], ['适宜区占比（15%–75%）', percent(snapshot.safeShare)],
+      ['搏鱼用时', seconds(snapshot.fightSeconds)],
+      ['泄力出线／高张力化解', `${snapshot.dragEpisodes} 段／${snapshot.dragReliefs} 次`],
+      ['松线风险', `${snapshot.slackEpisodes} 次`],
+    ] : [];
+    if (comparison?.best) rows.push(['本站最快', seconds(comparison.best.fightSeconds)],
+      ['本站最佳张力稳定度', percent(comparison.best.bestSafeShare)]);
+    for (const [label, value] of rows) {
+      const row = document.createElement('div'), term = document.createElement('dt'), data = document.createElement('dd');
+      term.textContent = label; data.textContent = value;
+      row.append(term, data); list.append(row);
+    }
+    card.append(title, list);
+    if (comparison?.first || comparison?.stabilityImproved || comparison?.improved) {
+      const note = document.createElement('p');
+      note.textContent = comparison.first ? '下次还是这尾鱼。试试把线带得更稳。'
+        : comparison.improved ? '刷新了同一落点的最快成绩。' : '刷新了这个站位的张力稳定度。';
+      card.append(note);
+    }
+    return card;
+  }
+
+  function catchPicture(caught) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'catch-picture';
+    canvas.setAttribute('aria-label', caught.name);
+    canvas.width = 510; canvas.height = 276;
+    const { makeCamera, project } = globalThis.FishingFirstPerson;
+    const range = 18 + 8 * Math.cbrt(caught.weight);
+    const camera = makeCamera(canvas.width, canvas.height, -4, -range, 7, Math.atan2(range, 4), Math.atan2(-7, Math.hypot(range, 4)));
+    camera.focal *= 1.75;
+    globalThis.FishingFishMesh.draw(canvas.getContext('2d'), { ...caught, x: 0, y: 0, angle: .12 }, {
+      camera, width: canvas.width, height: canvas.height, reducedMotion: true, project: (x, y, z) => project(camera, x, y, z),
+    }, { z: 0, pitch: .18, roll: .11, alpha: 1, turbidity: 0 });
+    return canvas;
+  }
+
   function showResult() {
     const state=simulation.state;
+    const snapshot = roundReview.report();
+    const comparison = guidedCast() ? profiles.fightBest(career, `${state.mode}:${world.id}:${state.scenario}`, snapshot, state.phase === 'caught') : null;
+    const waterImpact = !visit ? profiles.settleDrowning(career, state) : null;
+    const review = reviewCard(snapshot, comparison);
     const host=$('result-body');
     host.replaceChildren();
     $('result').dataset.effect=state.phase;
     const atmosphere = $('result').querySelector('.result-atmosphere');
     atmosphere.style.backgroundImage = '';
-    if (state.phase !== 'caught' || isDemo()) {
+    if (state.phase !== 'caught' || guidedCast()) {
       try {
         atmosphere.style.backgroundImage = 'linear-gradient(0deg,#061a1eb3,#06222d57),url("' + canvas.toDataURL('image/jpeg',0.85) + '")';
         atmosphere.style.backgroundSize='cover';
@@ -1022,12 +1153,32 @@
         retry: () => { reset(); route('play'); },
         choose: () => route('demo'),
       }));
+      if (review) host.querySelector('.demo-review')?.append(review);
       route('result');
       $('demo-retry').focus({ preventScroll: true });
       return;
     }
-    const traceButton = state.mode === 'pond' && trace.length
+    const traceButton = trace.length
       ? button('查看张力记录', () => route('debug')) : null;
+    if (isTutorial()) {
+      const card = document.createElement('article'); card.className = 'failure-card glass tutorial-review';
+      const title = document.createElement('h1'); title.id = 'result-title';
+      title.textContent = state.phase === 'caught' ? '第一竿，抄鱼成功' : state.phase === 'fallen' ? '先回到岸边' : '这一竿鱼跑了';
+      const message = document.createElement('p');
+      message.textContent = state.phase === 'caught' ? `${state.fish.name} ${state.fish.tag ?? 'T‑01'} · ${state.fish.weight.toFixed(2)} kg · 同一落点`
+        : state.outcome?.reason || state.reason || '回到同一落点，可以继续练习。';
+      card.append(title, message);
+      if (state.phase === 'caught') card.append(catchPicture(state.fish));
+      if (review) card.append(review);
+      const actions = document.createElement('div'); actions.className = 'failure-actions';
+      const retry = button('同一尾鱼再试一竿', () => { reset(); route('play'); }, 'primary');
+      retry.id = 'tutorial-retry';
+      actions.append(retry, button('试试固定线三岸', () => route('demo')));
+      if (traceButton) actions.append(traceButton);
+      card.append(actions); host.append(card);
+      route('result'); retry.focus({ preventScroll:true });
+      return;
+    }
     if(state.phase==='caught') {
       const landedAt = state.netFinish?.capture ? state.netFinish.endedAt : state.elapsed - .60;
       const record=profiles.report(state.fish,Math.max(0,landedAt-startedFight),peak);
@@ -1042,31 +1193,24 @@
       const heading=document.createElement('h1');heading.id='result-title';heading.textContent='上钩成功';
       const mark=document.createElement('span');mark.className='record';
       mark.textContent=state.mode==='drill'?'遛鱼练习':!career.records[record.species]||record.weight>career.records[record.species].weight?'个人新纪录':world.info.name;
-      const fish=document.createElement('canvas');fish.className='catch-picture';fish.setAttribute('aria-label',record.name);
-      fish.width=510;fish.height=276;
-      const { makeCamera, project } = globalThis.FishingFirstPerson;
-      const range = 18 + 8 * Math.cbrt(record.weight);
-      const camera = makeCamera(fish.width,fish.height,-4,-range,7,Math.atan2(range,4),Math.atan2(-7,Math.hypot(range,4)));
-      camera.focal *= 1.75;
-      globalThis.FishingFishMesh.draw(fish.getContext('2d'),{ ...state.fish,x:0,y:0,angle:0.12 },{
-        camera,width:fish.width,height:fish.height,reducedMotion:true,project:(x,y,z)=>project(camera,x,y,z),
-      },{z:0,pitch:0.18,roll:0.11,alpha:1,turbidity:0});
       const rewards=document.createElement('div');rewards.className='catch-rewards glass';
       for(const [label,value] of [['评分',record.rank],['经验','+'+record.xp],['训练点','+'+record.training],['入护金币','+'+record.coins]]) {
         const part=document.createElement('div'),name=document.createElement('span'),val=document.createElement('strong');
         name.textContent=label;val.textContent=value;part.append(name,val);rewards.append(part);
       }
-      trophy.append(heading,mark,fish,rewards);
+      trophy.append(heading,mark,catchPicture(state.fish),rewards);
       const stats=document.createElement('aside'); stats.className='catch-stats glass';
       const dl=document.createElement('dl');
-      const details = [['鱼种',record.name],['重量',record.weight.toFixed(2)+' kg'],['体长',record.length+' cm'],
-        ['搏鱼用时',Math.floor(record.seconds/60)+'分'+Math.floor(record.seconds%60)+'秒'],['最大张力',Math.round(record.peak*100)+'%']];
+      const details = [['鱼种',record.name],['重量',record.weight.toFixed(2)+' kg'],['体长',record.length+' cm']];
+      if (!review) details.push(['搏鱼用时', `${record.seconds.toFixed(1)} 秒`], ['最大张力', `${Math.round(record.peak * 100)}%`]);
       if (record.pondDaypart) details.push(['钓况', `${world.daypart.name} · ${world.condition.name}`]);
       for(const [label,value] of details) {
         const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
         dt.textContent=label;dd.textContent=value;row.append(dt,dd);dl.append(row);
       }
-      stats.append(dl);layout.append(trophy,stats);
+      stats.append(dl);
+      if (review) stats.append(review);
+      layout.append(trophy,stats);
       const actions=document.createElement('div');actions.className='catch-actions';
       actions.append(button('放回水中',()=>acceptCatch(false),'primary'),button('收入鱼护',()=>acceptCatch(true)));
       if (traceButton) actions.append(traceButton);
@@ -1079,6 +1223,14 @@
         ({tip:'断竿跑鱼',hook:'脱钩跑鱼',leader:'断线跑鱼',main:'断线跑鱼',knot:'切线跑鱼'})[state.line.failurePart]??'脱钩跑鱼';
       const reason=document.createElement('p');reason.textContent=state.reason;
       card.append(heading,reason);
+      if (waterImpact) {
+        const consequence = document.createElement('p'); consequence.className = 'water-consequence';
+        const losses = [waterImpact.baitLost ? '本次挂上的饵已丢失。' : '',
+          waterImpact.gearAffected ? `回岸可整备。当前子线磨损 ${Math.round(waterImpact.wear * 100)}%，主线 ${Math.round(waterImpact.mainWear * 100)}%，线结 ${Math.round(waterImpact.knotWear * 100)}%。` : '',
+          waterImpact.usedSpare ? '回岸可领回备用钓组。' : ''];
+        consequence.textContent = losses.filter(Boolean).join(' ') || '回岸休整后，可以继续抛竿。';
+        card.append(consequence);
+      }
       const evidence = state.outcome?.evidence;
       if (evidence?.abrasion) {
         const { kind, pressureN, slideMps } = evidence.abrasion;
@@ -1086,6 +1238,7 @@
         wear.textContent = `末次有效摩擦在${obstacleNames[kind] ?? '障碍'}处。磨损 ${Math.round(evidence.wear * 100)}%，接触压力 ${pressureN.toFixed(1)} N，擦过速度 ${slideMps.toFixed(2)} m/s。`;
         card.append(wear);
       }
+      if (review) card.append(review);
       const actions=document.createElement('div');actions.className='failure-actions';
       if (traceButton) actions.append(traceButton);
       const alternate = visit ? button('结束练习',()=>{endVisit();route('play');}) :
@@ -1175,6 +1328,7 @@
   for(const element of document.querySelectorAll('[data-route]'))element.addEventListener('click',()=>route(element.dataset.route));
   for(const element of document.querySelectorAll('[data-workbench]'))element.addEventListener('click',()=>openWorkbench(element.dataset.workbench));
   $('continue').onclick=()=>{if(visit)endVisit();route('play');};
+  $('start-tutorial').onclick=()=>beginVisit('tutorial');
   $('demo-enter').onclick=()=>beginVisit('comparison');
   $('demo-natural-pond').onclick=()=>{
     selected = waters.catalog.find(site => site.id === 'pond');
@@ -1217,7 +1371,13 @@
   }
   $('pond-condition').onchange = updatePondSetup;
   $('pond-daypart').onchange = updatePondSetup;
-  $('equip-field').onclick=()=>handleAction('equipment', { stow:isDemo() && simulation.state.player.equipped });
+  $('equip-field').onclick=()=>handleAction('equipment', { stow:guidedCast() && simulation.state.player.equipped });
+  $('service-tackle').onclick=()=>{
+    if (!visit && profiles.serviceTackle(career, simulation)) {
+      save();
+      notify('已换上备用线，重新绑好线结。');
+    }
+  };
   $('bait-field').onclick=()=>handleAction('bait');
   $('play-prepare').onclick=()=>{
     if (isSwimming(simulation.state.player)) notify('先游回岸边。');
@@ -1249,7 +1409,7 @@
   $('start-drill').onclick=()=>beginVisit('drill');
   $('end-visit').onclick=()=>{
     if (visit.kind === 'survey') route('maps');
-    else if (isDemo()) route('demo');
+    else if (guidedCast()) route(endVisitPage());
     else { endVisit(); route('play'); }
   };
   $('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await $('play').requestFullscreen();canvas.focus();}catch{notify('浏览器暂未进入全屏。');}};
@@ -1278,7 +1438,7 @@
   window.addEventListener('keydown',event=>{
     if (screen === 'play') fieldAudio.unlock();
     if(event.code==='Escape'&&!input.locked&&screen!=='home'&&screen!=='result'&&!$('systems-root').contains(document.activeElement)){
-      const target=screen==='debug'?$('trace-back').dataset.route:screen==='guide'?'play':visit?.kind==='survey'?'maps':isDemo()?'demo':'home';
+      const target=screen==='debug'?$('trace-back').dataset.route:screen==='guide'?'play':visit?.kind==='survey'?'maps':guidedCast()?endVisitPage():'home';
       if(!event.defaultPrevented)route(target);
     }
     if(event.code==='KeyT'&&screen==='play'&&visit?.kind!=='survey')route('debug');

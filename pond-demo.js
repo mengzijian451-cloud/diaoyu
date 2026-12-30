@@ -44,5 +44,18 @@
     };
   }
 
-  globalThis.FishingPondDemo = { createWorld };
+  function createTutorialWorld() {
+    const pond = globalThis.FishingWaters.createWorld('pond');
+    const target = { x: 505, y: 415 };
+    return {
+      ...pond,
+      starts: { shore: { x: 390, y: 420 } },
+      scenarios: { shore: { name: '碎石岸', subtitle: '脚下稳，能顺鱼卸力，也方便收线引鱼入网。' } },
+      suggestedCast: { shore: target },
+      comparison: { target, runDirection: { x: 1, y: -.12 } },
+      tutorial: { fish: { id: -2, tag: 'T-01', species: 'carp', name: '鲤鱼', weight: 1.28, power: .88 } },
+    };
+  }
+
+  globalThis.FishingPondDemo = { createWorld, createTutorialWorld };
 })();

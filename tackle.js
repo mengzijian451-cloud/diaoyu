@@ -16,6 +16,11 @@
         length: 112.5, mainLength: 125, compliance: 0.43, tipFlexMPerN: 0.0013, bendFactor: 0.74, action: 0.74,
         tipLimit: 1.48, raisedTipLimit: 0.85, highStickStart: 1.23,
       },
+      creek21: {
+        id: 'creek21', name: '2.1 米溪流软调竿', description: '超轻软调，配小型纺车轮观察泄力和竿身弯曲。',
+        length: 52.5, mainLength: 63, compliance: .78, tipFlexMPerN: .0034, bendFactor: 1.18, action: .32,
+        tipLimit: 1.03, raisedTipLimit: .63, highStickStart: 1.22,
+      },
     },
     leader: {
       fine: {
@@ -32,6 +37,11 @@
         id: 'tough', name: '耐磨碳子线', description: '摩擦掉强度较慢，伸长较少，同样冲刺会更直接传给竿和钩。',
         length: 24, compliance: 0.29, limit: 1.46, mainLimit: 1.45, knotLimit: 1.31,
         abrasion: 0.57, visibility: 0.96,
+      },
+      nylon15: {
+        id: 'nylon15', name: '1.5 号尼龙', description: '有延展的练习线，先用泄力卸掉急冲峰值。',
+        length: 17, compliance: .49, limit: .68, mainLimit: .79, knotLimit: .73,
+        abrasion: 1.18, visibility: .82,
       },
     },
     mainLine: {
@@ -67,6 +77,7 @@
       fixed: { id: 'fixed', name: '固定线手竿', description: '定长钓线，靠脚步与竿角卸力。', capacity: 0, rate: 0, drag: 0 },
       spin2000: { id: 'spin2000', name: '纺车轮 2000 型', description: '5.2:1 齿比，适合野塘和湖岸，可调泄力。', capacity: 1500, rate: 42, drag: 0.72 },
       surf4000: { id: 'surf4000', name: '海钓轮 4000 型', description: '较大的线杯和泄力范围，可应对远投、深槽。', capacity: 3000, rate: 55, drag: 0.88 },
+      spin1000: { id: 'spin1000', name: '纺车轮 1000 型', description: '轻量轮，能收放线，并可预先调低泄力。', capacity: 800, rate: 38, drag: .30 },
     },
     depth: {
       shallow: {
@@ -83,6 +94,11 @@
 
   const DEFAULT_SETUP = Object.freeze({
     rod: 'soft36', leader: 'standard', mainLine: 'main120', hook: 'general', float: 'stable', depth: 'mid', reel: 'fixed',
+  });
+
+  const TUTORIAL_SETUP = Object.freeze({
+    rod: 'creek21', reel: 'spin1000', mainLine: 'main30', leader: 'nylon15',
+    hook: 'sleeve', float: 'light', depth: 'shallow',
   });
 
   const PRESETS = {
@@ -165,5 +181,5 @@
     return loadLimits(rig, condition).reduce((weakest, part) => part.limit < weakest.limit ? part : weakest);
   }
 
-  globalThis.FishingTackle = { CATALOG, DEFAULT_SETUP, PRESETS, buildRig, hookDepth, weakPoint, loadLimits, NEWTONS_PER_LOAD, UNITS_PER_METER };
+  globalThis.FishingTackle = { CATALOG, DEFAULT_SETUP, TUTORIAL_SETUP, PRESETS, buildRig, hookDepth, weakPoint, loadLimits, NEWTONS_PER_LOAD, UNITS_PER_METER };
 })();

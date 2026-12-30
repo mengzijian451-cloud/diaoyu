@@ -36,7 +36,7 @@
 .wb-notice { margin: 0; flex: 1; color: var(--wb-detail); font-size: 13px; min-width: 120px; line-height: 1.5; }
 .wb-inline-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .wb-art { position: relative; overflow: hidden; isolation: isolate; display: block; width: 100%; }
-.wb-art img { display: block; position: absolute; width: var(--art-w); max-width: none; height: auto; left: var(--art-x); top: var(--art-y); pointer-events: none; user-select: none; }
+.wb-art img { display: block; position: absolute; inset: 0 auto auto 0; width: 100%; height: auto; pointer-events: none; user-select: none; }
 .wb-meter-row { display: grid; grid-template-columns: auto minmax(28px, 1fr) auto; align-items: center; gap: 8px; color: var(--wb-detail); font-size: 13px; min-width: 0; }
 .wb-meter-row output { font-variant-numeric: tabular-nums; color: #c6dac6; font-size: 13px; min-width: 35px; text-align: right; }
 .wb-host progress { display: block; appearance: none; border: 0; height: 9px; width: 100%; border-radius: 7px; overflow: hidden; background: #10261fa6; }

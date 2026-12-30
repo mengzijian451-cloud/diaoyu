@@ -9,6 +9,7 @@
     return p * p * (3 - 2 * p);
   };
   const pointBetween = (a, b, t) => ({ x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), z: mix(a.z, b.z, t) });
+  const usesPhysicalRig = state => state.mode === 'tutorial' || (state.mode === 'pond' && !state.comparison);
 
   const nearDepth = 6.02;
 
@@ -150,7 +151,7 @@
 
   function naturalCastRig(state, view, tip, hanging) {
     const motion = state.castMotion;
-    if (!motion?.flight && (state.mode !== 'pond' || state.phase !== 'ready')) return null;
+    if (!motion?.flight && (!usesPhysicalRig(state) || state.phase !== 'ready')) return null;
     const readyFloat = globalThis.FishingCastFlight?.readyPoint?.(tip) ?? { ...tip, z: tip.z - 8.5 };
     const heldHook = hanging ?? hangingTackle(view, tip);
     if (!motion?.point) {
@@ -340,7 +341,7 @@
   }
 
   function drawFloat(context, bobber, state, view) {
-    if (state.mode === 'pond' && !state.comparison) {
+    if (usesPhysicalRig(state)) {
       drawNaturalFloat(context, bobber, state, view);
       return;
     }
@@ -589,7 +590,7 @@
     state = netRodPose(state, net);
     const bobber = ['waiting', 'bite'].includes(state.phase) ? state.bobber : null;
     const fish = state.phase === 'fight' && !state.fish?.hanging ? state.fish : null;
-    const hanging = state.phase === 'fight' && state.mode === 'pond' && !state.comparison && state.fish?.hanging ? state.fish : null;
+    const hanging = state.phase === 'fight' && usesPhysicalRig(state) && state.fish?.hanging ? state.fish : null;
     const tip = visibleTip(state, view);
     const castRig = state.castMotion?.flight ? naturalCastRig(state, view, tip) : null;
     const captured = net?.natural && net.capture ? state.fish : null;
@@ -606,7 +607,7 @@
     }
     const hook = cable.at(-1);
     const float = castRig?.float ?? bobber ?? fightingRig?.float;
-    if (float && (float.z ?? 0) < 3) drawFloatStem(context, float, view, true, state.mode === 'pond' && !state.comparison);
+    if (float && (float.z ?? 0) < 3) drawFloatStem(context, float, view, true, usesPhysicalRig(state));
     if (!hook) return;
     const wetLine = clipCable(cable, waterLevel(bobber ?? fightingRig?.float), true);
     if (wetLine.length < 2) return;
@@ -615,7 +616,7 @@
     if (strength < 0.075) return;
     context.save();
     const opacity = view.submerged && state.phase === 'fight' ? .69 : .52;
-    line(context, projectCable(view, wetLine), `rgba(196,225,212,${strength * opacity})`, 0.9);
+    line(context, loadedLine(projectCable(view, wetLine), state, view, .43), `rgba(196,225,212,${strength * opacity})`, 0.9);
     if (fish && state.line.contact?.z < 0) drawContactReflection(context, view, wetLine, state.line.contact, strength);
     if (bobber || castRig) drawImmersedHook(context, state, view, hook, strength);
     context.restore();
@@ -708,8 +709,33 @@
       ? path.map(point => point && view.occluded(point.x, point.y, point.z) ? null : point) : path);
   }
 
-  function drawWorldLine(context, view, path, tension) {
-    const visiblePath = projectCable(view, path);
+  function loadedLine(points, state, view, scale = 1) {
+    if (!state || !usesPhysicalRig(state) || state.phase !== 'fight' || view.reducedMotion) return points;
+    const load = clamp(((state.line.ratio ?? state.line.tension ?? 0) - .72) / .28, 0, 1);
+    if (!(load > 0)) return points;
+    const amplitude = 1.17 * load ** 1.3 * scale;
+    const time = view.time ?? 0;
+    const tremor = [];
+    for (let index = 0; index < points.length; index++) {
+      const b = points[index];
+      const a = points[index - 1];
+      if (a && b) {
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const length = Math.hypot(dx, dy);
+        const samples = Math.min(7, Math.ceil(length / 9));
+        for (let sample = 1; sample < samples; sample++) {
+          const t = sample / samples;
+          const offset = amplitude * Math.sin(Math.PI * t) ** 2 * Math.sin(time * 31 + index * 1.52 + t * 5);
+          tremor.push({ x: a.x + t * dx - offset * dy / length, y: a.y + t * dy + offset * dx / length });
+        }
+      }
+      tremor.push(b);
+    }
+    return tremor;
+  }
+
+  function drawWorldLine(context, view, path, tension, state) {
+    const visiblePath = loadedLine(projectCable(view, path), state, view);
     const warning = tension > .78 && view.showGuide !== false;
     line(context, visiblePath, warning ? '#523b2daf' : '#283e3ea9', 2.35);
     line(context, visiblePath, view.submerged ? '#c6eee1ad' : warning ? '#f7ba81' : '#eee8c9d9', 1);
@@ -1176,7 +1202,7 @@
     const { netMotion, netFinish, player, fish } = state;
     const head = netMotion ?? netFinish ?? (state.phase === 'caught' ? fish : null);
     if (!head) return null;
-    if (state.mode === 'pond' && !state.comparison && (netMotion ?? netFinish)) return naturalNetFrame(state, view, head);
+    if (usesPhysicalRig(state) && (netMotion ?? netFinish)) return naturalNetFrame(state, view, head);
     const yaw = head.yaw ?? Math.atan2(head.y - player.y, head.x - player.x);
     const frame = { ...head, z: head.z ?? 1.4, yaw, radiusX: head.radiusX ?? 13, radiusY: head.radiusY ?? 10 };
     if (netMotion) {
@@ -1447,7 +1473,7 @@
     if (bobber) {
       const entry = tip.z > waterLevel(bobber) ? floatLineEntry(bobber, tip) : tip;
       const eye = bobber.guideEye ?? floatPoint(bobber, -2.76);
-      const mouth = state.mode === 'pond' && !state.comparison ? bobber.biteAction?.mouth : null;
+      const mouth = usesPhysicalRig(state) ? bobber.biteAction?.mouth : null;
       const hook = mouth ?? { x: bobber.hookX ?? bobber.x, y: bobber.hookY ?? bobber.y, z: -(bobber.hookDepth ?? 0) * 23 };
       const measured = state.line.slackLength;
       const settle = Number.isFinite(bobber.landingForce) && Number.isFinite(bobber.landedAt)
@@ -1521,7 +1547,7 @@
   }
 
   function naturalFightingRig(state, view, tip, fish, lifted) {
-    if (state.mode !== 'pond' || state.comparison || !(state.phase === 'fight' || lifted?.contained) || !state.bobber || !fish) return null;
+    if (!usesPhysicalRig(state) || !(state.phase === 'fight' || lifted?.contained) || !state.bobber || !fish) return null;
     const { bobber, hookSet, line } = state;
     const oldEye = hookSet?.mount?.eye ?? floatPoint(bobber, -2.76);
     const oldMouth = bobber.biteAction?.mouth;
@@ -1927,7 +1953,7 @@
       context.save();
       context.globalAlpha = lineFade;
       const tension = flight ? 0.34 : Math.max(lifted && !airCatch && !contained ? 0.36 : 0, state.line.ratio ?? state.line.tension ?? 0);
-      drawWorldLine(context, airView, path, tension);
+      drawWorldLine(context, airView, path, tension, state);
       if (state.phase === 'fight') drawContactReflection(context, airView, path, state.line.contact);
       context.restore();
     }

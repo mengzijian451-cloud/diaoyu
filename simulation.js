@@ -23,6 +23,8 @@
   const JUMP_SECONDS = 0.70;
   const JUMP_HEIGHT = 8;
   const DEMO_FISH = Object.freeze({ id: -1, tag: 'B-01', species: 'carp', name: '鲤鱼', weight: 1.65 });
+  const TRAINING_BITE = Object.freeze({ opensAfter: 2.5, peakAfter: .40, closesAfter: 1.50, perfectRadius: .15, coachRate: .8 });
+  const CHARGE_SECONDS = .60;
   const SIDE_CAST_PITCH = 0.16;
   const SHOOT_RELEASE = 0.22;
   const LINE_DAMPING_NS_PER_METER = 0.001 * NEWTONS_PER_LOAD * UNITS_PER_METER;
@@ -310,7 +312,8 @@
       this.skill = clamp(Number(skill) || 0, 0, 100);
       this.requireSetup = Boolean(requireSetup);
       this.ecology = new PondEcology(world, seed);
-      this.rig = tackle.buildRig(['pond', 'comparison'].includes(mode) ? { depth: 'bottom' } : undefined);
+      this.rig = tackle.buildRig(mode === 'tutorial' ? tackle.TUTORIAL_SETUP
+        : ['pond', 'comparison'].includes(mode) ? { depth: 'bottom' } : undefined);
       this.bait = BAITS.corn;
       this.obstacles = [...world.reeds, ...(world.snags ?? [])];
       this.castId = 0;
@@ -324,9 +327,15 @@
       const previousWear = this.state?.line;
       const elapsed = keepPosition ? this.state?.elapsed ?? 0 : 0;
       this.releaseFish();
-      this.mode = mode === 'comparison' && this.world.comparison ? 'comparison' : mode === 'pond' ? 'pond' : 'drill';
+      this.mode = mode === 'tutorial' && this.world.tutorial ? 'tutorial'
+        : mode === 'comparison' && this.world.comparison ? 'comparison' : mode === 'pond' ? 'pond' : 'drill';
       this.ecology.setPondLocomotion(this.mode === 'pond');
-      const comparison = this.mode === 'comparison' ? this.world.comparison : null;
+      const tutorial = this.mode === 'tutorial' ? this.world.tutorial : null;
+      const comparison = this.mode === 'comparison' || tutorial ? this.world.comparison : null;
+      if (tutorial) {
+        this.rig = tackle.buildRig(tackle.TUTORIAL_SETUP);
+        this.bait = BAITS.corn;
+      }
       const player = (keepPosition && previous) || angler.create(this.world.starts[scenario],
         comparison ? angler.normalizeProfile() : this.profile, comparison ? null : previous);
       angler.syncWater(player, this.world);
@@ -348,7 +357,11 @@
         reason: '', events: [], outcome: null,
         surfaceImpacts: keepPosition ? this.state?.surfaceImpacts ?? [] : [],
         fishWakes: keepPosition && this.mode === 'pond' ? this.state?.fishWakes ?? [] : [],
-        comparison: comparison ? { target: comparison.target, fish: DEMO_FISH, swimmer: null, castStyle: null, castBlocks: [] } : null,
+        comparison: comparison ? { target: comparison.target, fish: tutorial?.fish ?? DEMO_FISH, swimmer: null, castStyle: null, castBlocks: [] } : null,
+      };
+      if (tutorial) this.state.tutorial = {
+        misses: keepPosition ? this.tutorialMisses ?? 0 : 0,
+        coach: null, window: null, lastTiming: null,
       };
       if (this.mode === 'pond') this.state.hookSet = null;
       if (!comparison && previousWear && this.state.line.capacity === previousWear.capacity) {
@@ -381,6 +394,10 @@
       this.holdQuality = 1;
       this.exhaustedTime = 0;
       this.jumpAt = -Infinity;
+      this.tutorialMisses = this.state.tutorial?.misses ?? 0;
+      if (!keepPosition) this.tutorialCoached = false;
+      this.tutorialAttemptAt = null;
+      this.tutorialMissAt = -Infinity;
       if (!keepPosition || !angler.isSwimming(player)) {
         this.slipCause = null;
         this.waterEntry = null;
@@ -391,7 +408,7 @@
 
     setRig(setup, bait = this.bait) {
       const state = this.state;
-      if (state.phase !== 'ready') return false;
+      if (state.phase !== 'ready' || state.tutorial) return false;
       const original = this.rig;
       this.rig = tackle.buildRig(setup);
       this.bait = bait;
@@ -693,13 +710,15 @@
       }
       const comparison = this.state.comparison;
       if (comparison && Math.hypot(target.x - comparison.target.x, target.y - comparison.target.y) > 1.5) {
-        return { x: target.x, y: target.y, valid: false, code: 'comparison-target', reason: '三岸对照使用同一个水面落点。' };
+        return { x: target.x, y: target.y, valid: false, code: 'comparison-target',
+          reason: this.state.tutorial ? '把钩饵抛到金色标记，练同一尾鱼。' : '三岸对照使用同一个水面落点。' };
       }
       target = comparison?.target ?? target;
       const { x, y } = target;
       const distance = Math.hypot(x - player.x, y - player.y);
       const surface = this.world.sample(x, y);
-      const pitch = comparison ? demoCastPitch(style, 1) : START_PITCH;
+      const physicalCast = this.mode === 'pond' || this.mode === 'tutorial';
+      const pitch = comparison && !physicalCast ? demoCastPitch(style, 1) : START_PITCH;
       const tip = rodTip(player, angleTo(player, target), pitch, this.rig.rod.length);
       if (!surface.wet) return { x, y, valid: false, reason: '瞄准水面再抛。' };
       if (surface.reeds) return { x, y, valid: false, reason: '钩饵容易落入水草，试试明水。' };
@@ -707,7 +726,7 @@
       const { capacity } = this.rig.reel;
       const surfaceLength = surfaceLineLength(tip, target);
       const rigDepth = tackle.hookDepth(this.rig, surface.depth);
-      const payoutLength = this.mode === 'pond'
+      const payoutLength = physicalCast
         ? surfaceLength + rigDepth * UNITS_PER_METER + LINE_RESERVE
         : Math.hypot(x - tip.x, y - tip.y, tip.z + 18);
       const lineOut = capacity ? clamp(payoutLength, 25, capacity) : this.rig.lineLength;
@@ -732,7 +751,7 @@
         state.message = '先把钩线收回，再重新挂饵抛投。';
         return false;
       }
-      style = style === 'side' && state.comparison ? 'side' : 'overhead';
+      style = style === 'side' && state.comparison && !state.tutorial ? 'side' : 'overhead';
       const preview = this.previewCast(target, { style });
       if (!preview.valid) {
         state.message = preview.reason;
@@ -747,7 +766,7 @@
       const heldYaw = state.rod.yaw;
       const heldPitch = state.rod.pitch;
       const targetYaw = angleTo(state.player, preview);
-      const casting = this.mode === 'pond' && !state.comparison ? globalThis.FishingCastFlight : null;
+      const casting = this.mode === 'pond' || this.mode === 'tutorial' ? globalThis.FishingCastFlight : null;
       const flight = casting?.plan({
         heldTip, origin: { x: state.player.x, y: state.player.y }, to: { x, y },
         yaw: targetYaw, pitch: heldPitch, rodLength: this.rig.rod.length,
@@ -776,7 +795,7 @@
         });
       }
       if (state.comparison) {
-        state.castMotion.demo = true;
+        if (!flight) state.castMotion.demo = true;
         state.castMotion.style = style;
         state.comparison.castStyle = style;
         this.record('cast-start', style === 'side' ? '侧身贴水，把钩饵从枝下送出去。' : '竿尖抬过肩，从头顶送出钩饵。');
@@ -792,6 +811,10 @@
       this.strikeTravel = 0;
       this.hookSweep = null;
       if (this.mode === 'pond') state.hookSet = null;
+      if (state.tutorial) {
+        state.tutorial.window = null;
+        this.tutorialAttemptAt = null;
+      }
       this.candidate = null;
       this.castId += 1;
       this.stepEcology(0, null);
@@ -803,7 +826,10 @@
       const state = this.state;
       if (state.phase !== 'bite') {
         if (state.phase === 'waiting') {
-          if (this.mode === 'pond') {
+          if (state.tutorial) {
+            this.pendingLift = .16;
+            this.missTutorialBite('early');
+          } else if (this.mode === 'pond') {
             this.pendingLift = Math.max(this.pendingLift, 0.16);
             if (!this.withdrawEarly()) state.message = '这一扬没有中鱼。留意漂尾是否稳抬或带走。';
           } else if (state.comparison) {
@@ -818,10 +844,12 @@
         }
         return false;
       }
-      if (this.mode === 'pond' && state.rod.pitch > MAX_PITCH - .06) {
+      if (state.tutorial?.coach === 'watch') return false;
+      if ((this.mode === 'pond' || state.tutorial) && state.rod.pitch > MAX_PITCH - .06) {
         this.record('short-strike', '竿已抬到顶，先略压竿，再扬腕提钩。');
         return false;
       }
+      if (state.tutorial) this.tutorialAttemptAt ??= state.elapsed;
       this.pendingLift = Math.max(this.pendingLift, 0.48);
       return true;
     }
@@ -909,6 +937,15 @@
       if (state.comparison) {
         state.comparison.swimmer = null;
       }
+      if (state.tutorial) {
+        const window = state.tutorial.window;
+        const requested = this.tutorialAttemptAt ?? state.elapsed;
+        const perfect = window && requested >= window.perfect.from && requested <= window.perfect.to;
+        state.tutorial.lastTiming = perfect ? 'perfect' : 'normal';
+        state.tutorial.window = null;
+        state.tutorial.coach = null;
+        state.fish.stamina = perfect ? 95 : 100;
+      }
       const tip = state.rod.tip;
       const contact = this.obstacleContact(tip, state.fish);
       let floatPath = null;
@@ -934,12 +971,14 @@
         const initialVelocity = state.comparison ? this.runDirection : intoPond;
         this.fishVelocity = { x: 28 * initialVelocity.x, y: 28 * initialVelocity.y };
       }
-      this.record('hook', '中鱼！看线角与脚下，准备接第一波冲刺。');
+      this.record('hook', state.tutorial?.lastTiming === 'perfect'
+        ? '提竿正合漂相，鱼少一分冲劲。跟住第一波冲刺。' : '中鱼！看线角与脚下，准备接第一波冲刺。');
       if (state.hookSet?.phase === 'set') {
         Object.assign(state.events.at(-1), { forceN: state.hookSet.loadN, seatedAfter: state.elapsed - state.hookSet.startedAt });
       }
       this.hookSweep = null;
-      this.record('run', '鱼往外冲。送竿卸力，脚下稳时按住空格。');
+      if (state.tutorial || this.mode === 'pond' && state.fish.weight >= 1) this.beginCharge(this.runDirection);
+      else this.record('run', '鱼往外冲。送竿卸力，脚下稳时按住空格。');
       return true;
     }
 
@@ -960,7 +999,7 @@
         x: player.x + pull.x * 24, y: player.y + pull.y * 24, z: 13, kind,
         yaw: Math.atan2(pull.y, pull.x), radiusX: NET_RADIUS_X, radiusY: NET_RADIUS_Y, progress: 0,
       };
-      const netModel = this.mode === 'pond' ? globalThis.FishingNetSweep : null;
+      const netModel = this.mode === 'pond' || state.tutorial ? globalThis.FishingNetSweep : null;
       if (netModel) {
         const net = state.netMotion;
         Object.assign(net, { startedAt: state.elapsed, tilt: .07, stage: 'reach', lastFish: netModel.body(fish) });
@@ -988,6 +1027,9 @@
       state.elapsed += dt;
       for (let i = state.surfaceImpacts.length - 1; i >= 0; i--) {
         if (state.surfaceImpacts[i].at < state.elapsed - SURFACE_IMPACT_SECONDS) state.surfaceImpacts.splice(i, 1);
+      }
+      if (state.tutorial) {
+        while (state.fishWakes.length && state.elapsed >= state.fishWakes[0].fadeAt) state.fishWakes.shift();
       }
       state.line.reelRate = 0;
       state.line.reelMode = 'idle';
@@ -1094,6 +1136,10 @@
       }
       else this.stepEcology(dt, null);
       if (state.comparison) this.updateComparisonSwimmer();
+      if (state.tutorial && state.phase === 'waiting' && state.elapsed - this.tutorialMissAt > .38) {
+        this.strikeTravel = Math.max(0, this.strikeTravel - dt * .28) + strikeRise;
+        if (this.strikeTravel > STRIKE_RISE) this.missTutorialBite('early');
+      }
       if (this.mode === 'pond' && state.phase === 'waiting') {
         this.strikeTravel = Math.max(0, this.strikeTravel - dt * 0.28) + strikeRise;
         if (this.strikeTravel > STRIKE_RISE) {
@@ -1103,7 +1149,8 @@
       }
       if (state.phase === 'bite' && !hookModel) {
         this.strikeTravel = Math.max(0, this.strikeTravel - dt * 0.28) + strikeRise;
-        if (this.strikeTravel > STRIKE_RISE) this.hookFish();
+        if (state.tutorial) this.finishTutorialBite();
+        else if (this.strikeTravel > STRIKE_RISE) this.hookFish();
         else if (this.mode !== 'pond' && state.elapsed - this.biteAt > 4.1) {
           this.castAt = state.elapsed - 0.5;
           state.phase = 'waiting';
@@ -1291,7 +1338,8 @@
         this.readBite(dt);
       } else if (state.comparison) {
         this.stepEcology(dt, null);
-        this.readComparisonBite(dt);
+        if (state.tutorial) this.readTutorialBite(dt);
+        else this.readComparisonBite(dt);
       } else if (state.phase === 'waiting' && state.elapsed - this.castAt > 2.55) {
         state.phase = 'bite';
         state.bite = 'take';
@@ -1372,6 +1420,88 @@
         state.bite = 'tap';
         this.record('tap', '漂尾轻点后回弹，鲤鱼正在试饵。');
       }
+    }
+
+    readTutorialBite(dt) {
+      const { state } = this;
+      const { bobber, tutorial, elapsed } = state;
+      const rate = tutorial.coach ? TRAINING_BITE.coachRate : 1;
+      const age = (elapsed - this.castAt) * rate;
+      const lift = state.phase === 'bite';
+      const fromOpen = (elapsed - this.biteAt) * rate;
+      const signal = lift ? .51 + Math.min(fromOpen / .28, 1) * .45
+        : age >= 1.25 && age < 2.18 ? Math.max(0, Math.sin((age - 1.25) * 12)) * .35 : 0;
+      bobber.signal = approach(bobber.signal, signal, Math.min(1, dt * 17));
+      if (state.phase !== 'waiting') return;
+      if (age >= TRAINING_BITE.opensAfter) {
+        state.phase = 'bite';
+        state.bite = 'take';
+        bobber.biteCue = 'draw';
+        const point = { x: bobber.x, y: bobber.y, z: 0 };
+        bobber.surfacePulse = { ...point, at: elapsed, strength: .75, kind: 'pull' };
+        this.biteAt = elapsed;
+        this.strikeTravel = 0;
+        this.tutorialAttemptAt = null;
+        const peakAt = elapsed + TRAINING_BITE.peakAfter / rate;
+        if (tutorial.coach === 'queued') {
+          tutorial.coach = 'watch';
+          this.record('tutorial-demo', '看示范：轻点先等，漂尾连续下沉时扬竿。');
+        } else {
+          tutorial.window = { openAt: elapsed, peakAt, closeAt: elapsed + TRAINING_BITE.closesAfter / rate,
+            perfect: { from: peakAt - TRAINING_BITE.perfectRadius, to: peakAt + TRAINING_BITE.perfectRadius } };
+          this.record('bite', '漂尾持续下沉，鲤鱼已含饵。现在提竿。');
+        }
+        Object.assign(state.events.at(-1), { point, cue: 'draw' });
+      } else if (age >= 1.25 && state.bite !== 'tap') {
+        state.bite = 'tap';
+        this.record('tap', '漂尾轻点后回弹。等它连续下顿再提。');
+        state.events.at(-1).point = { x: bobber.x, y: bobber.y, z: 0 };
+      }
+    }
+
+    finishTutorialBite() {
+      const { state } = this;
+      const { tutorial, elapsed } = state;
+      if (tutorial.coach === 'watch') {
+        const age = (elapsed - this.biteAt) * TRAINING_BITE.coachRate;
+        if (age >= TRAINING_BITE.peakAfter && !this.tutorialCoached) {
+          this.tutorialCoached = true;
+          this.pendingLift = .31;
+          this.record('tutorial-demo-lift', '漂尾还在下沉，这时利落提一下。下一口由你来。');
+        }
+        if (age >= TRAINING_BITE.closesAfter) {
+          tutorial.coach = 'guided';
+          this.restartTutorialBite();
+        }
+        return;
+      }
+      const window = tutorial.window;
+      if (!window) return;
+      const attemptAt = this.tutorialAttemptAt ?? elapsed;
+      if (this.strikeTravel > STRIKE_RISE && attemptAt <= window.closeAt) this.hookFish();
+      else if (elapsed > window.closeAt && (!this.tutorialAttemptAt || elapsed > window.closeAt + .18)) this.missTutorialBite('late');
+    }
+
+    restartTutorialBite() {
+      const { state } = this;
+      state.phase = 'waiting';
+      state.bite = 'search';
+      state.bobber.biteCue = null;
+      state.tutorial.window = null;
+      this.castAt = state.elapsed - .55;
+      this.strikeTravel = 0;
+      this.tutorialAttemptAt = null;
+      this.tutorialMissAt = state.elapsed;
+    }
+
+    missTutorialBite(kind) {
+      const { state } = this;
+      if (state.elapsed - this.tutorialMissAt < .38) return;
+      this.restartTutorialBite();
+      state.tutorial.misses = ++this.tutorialMisses;
+      if (this.tutorialMisses >= 3 && !this.tutorialCoached) state.tutorial.coach = 'queued';
+      this.record(kind === 'early' ? 'early-strike' : 'miss', kind === 'early'
+        ? '提早了。漂尾轻点是试饵，等下一口持续下顿。' : '这口已经吐饵，下一口漂尾连续下沉时提竿。');
     }
 
     updateComparisonSwimmer() {
@@ -1761,7 +1891,8 @@
       this.finishNet('caught');
       state.phase = 'caught';
       state.canNet = false;
-      if (state.comparison) this.describeOutcome('caught', `鲤鱼头部和鱼身穿过网口，成功抄起。`, '换个岸位，再试同一片水面。',
+      if (state.comparison) this.describeOutcome('caught', `鲤鱼头部和鱼身穿过网口，成功抄起。`,
+        state.tutorial ? '用同一套钓组再试这尾鱼，比较用时和张力。' : '换个岸位，再试同一片水面。',
         { fishDepth: fish.depth, netDistance: Math.hypot(player.x - fish.x, player.y - fish.y) / 25 });
       if (state.netFinish?.stage) state.netFinish.releaseRod = { tip: { ...rod.tip }, flex: { ...rod.flex }, bend: rod.bend };
       unloadTackle(state);
@@ -1780,7 +1911,21 @@
 
     chooseFishMode() {
       const state = this.state;
+      const { fish } = state;
       const elapsed = state.elapsed - this.hookAt;
+      if (fish.mode === 'charge') {
+        if (state.elapsed < fish.charge.endsAt) return;
+        fish.mode = 'run';
+        fish.charge = null;
+        if (fish.swim) fish.swim = { ...fish.swim, pitch: 0 };
+        this.modeAt = state.elapsed;
+        this.record('run', state.tutorial ? '鲤鱼开始冲刺。压竿送力，给纺车轮泄力出线。' : '鱼由蓄势转成急冲。送竿或顺鱼方向跟一步。');
+        return;
+      }
+      if (state.tutorial) {
+        this.chooseTutorialMode();
+        return;
+      }
       if (this.mode === 'pond') {
         this.chooseWildMode();
         return;
@@ -1797,6 +1942,43 @@
         tiring: '冲劲变小了。把鱼从浅层引进网口。',
       };
       this.record(mode, messages[mode]);
+    }
+
+    beginCharge(run) {
+      const { fish, elapsed, fishWakes } = this.state;
+      fish.mode = 'charge';
+      fish.charge = { at: elapsed, endsAt: elapsed + CHARGE_SECONDS };
+      fish.swim = { ...fish.swim, pitch: -.16, turn: 0, effort: .47 };
+      this.modeAt = elapsed;
+      this.runDirection = run;
+      const point = { x: fish.x, y: fish.y, z: fishHeight(fish) };
+      this.record('fish-charge', '鱼低头蓄势。准备顺冲送竿，给它出线空间。');
+      Object.assign(this.state.events.at(-1), { point, duration: CHARGE_SECONDS });
+      const water = this.world.sample(fish.x, fish.y);
+      if (water.wet && fish.depth < .64) {
+        const current = water.surfaceCurrent ?? water.current;
+        fishWakes.push({ ...fish, angle: Math.atan2(run.y, run.x), at: elapsed, fadeAt: elapsed + FISH_WAKE_SECONDS,
+          intensity: clamp(1 - fish.depth * .80, .45, .95), currentX: current?.x ?? 0, currentY: current?.y ?? 0 });
+        if (fishWakes.length > MAX_FISH_WAKES) fishWakes.shift();
+      }
+    }
+
+    chooseTutorialMode() {
+      const { fish, elapsed, player } = this.state;
+      const duration = elapsed - this.modeAt;
+      let mode = fish.mode;
+      if (fish.stamina <= 34) mode = 'tiring';
+      else if (mode === 'run' && duration >= 2.35) mode = 'return';
+      else if (mode === 'return' && duration >= 2.1) mode = 'hold';
+      else if (mode === 'hold' && duration >= .9) {
+        this.beginCharge(direction(fish.x - player.x, fish.y - player.y + 8));
+        return;
+      }
+      if (mode === fish.mode) return;
+      fish.mode = mode;
+      this.modeAt = elapsed;
+      this.record(mode, { return: '鲤鱼回游。收线带住松线，别猛扬竿。', hold: '鱼暂时停住。稳住线，留一点竿角。',
+        tiring: '鱼游慢了。缓收线引到近处浅层，等抄网可用。' }[mode]);
     }
 
     chooseWildMode() {
@@ -1817,15 +1999,20 @@
       } else if (fish.mode === 'reeds' && duration > 2.25 && (line.tension > 0.21 || !nearbyReeds)) mode = 'return';
       else if (fish.mode === 'tiring' && fish.stamina > 42 && line.tension < 0.07 && duration > 2.2) mode = 'run';
       if (mode === fish.mode) return;
-      fish.mode = mode;
-      this.modeAt = elapsed;
-      if (mode === 'jump') this.jumpAt = elapsed;
       if (mode === 'run') {
         const away = direction(fish.x - player.x, fish.y - player.y);
         const sweep = small ? 0.49 : 0.25;
         const side = Math.sin(elapsed * 2.4) > 0 ? sweep : -sweep;
-        this.runDirection = direction(away.x - away.y * side, away.y + away.x * side);
+        const run = direction(away.x - away.y * side, away.y + away.x * side);
+        if (fish.weight >= 1 && fish.stamina > 42) {
+          this.beginCharge(run);
+          return;
+        }
+        this.runDirection = run;
       }
+      fish.mode = mode;
+      this.modeAt = elapsed;
+      if (mode === 'jump') this.jumpAt = elapsed;
       this.record(mode, { run: '水面拉出一条快纹。', return: '线突然松下来。', reeds: '障碍边的水面晃动。',
         hold: '鱼潜下去打桩了，缓抬竿保持张力。', tiring: '鱼游慢了，可以逐步引到近岸。', jump: '鱼跃出水面甩头，压低竿梢减轻张力。' }[mode]);
     }
@@ -1838,7 +2025,7 @@
       const fishVelocity = this.fishVelocity;
       const mass = this.mode === 'pond' ? clamp(0.86 + fish.weight * 0.10, 0.88, 1.16) : 1;
       const body = fishBody(fish);
-      const freeSwim = this.mode === 'pond';
+      const freeSwim = this.mode === 'pond' || this.state.tutorial;
       const submerged = !(fish.air > 0.1);
       const inertiaKg = submerged ? body.inertiaKg * (freeSwim ? 1 : fish.mode === 'tiring' ? 680 / 690 : 1) : body.massKg;
       const water = this.world.sample(fish.x, fish.y);
@@ -1878,7 +2065,7 @@
       if (Math.hypot(fishVelocity.x, fishVelocity.y) > 4) fish.angle = Math.atan2(fishVelocity.y, fishVelocity.x);
 
       const depthBias = this.mode === 'pond' ? (fish.species === 'crucian' ? -0.17 : 0.07) : 0;
-      const swimDepth = (fish.mode === 'run' ? 0.76 : fish.mode === 'tiring' ? 0.36 : 0.56) + depthBias;
+      const swimDepth = (fish.mode === 'run' ? 0.76 : fish.mode === 'tiring' ? 0.36 : fish.mode === 'charge' ? Math.min(fish.depth, .54) : 0.56) + depthBias;
       const diving = fish.fightingStyle === 'dive' && ['run','hold'].includes(fish.mode);
       const depthLimit = diving ? clamp(0.85 + fish.weight * 0.34, 1.1, 3.5) : 0.9;
       const targetDepth = clamp((diving ? depthLimit : swimDepth) - horizontalLoad * Math.sin(rod.pitch) * 0.65, 0.11, depthLimit);
@@ -1946,6 +2133,11 @@
     fishThrust() {
       const { fish, player, elapsed, comparison } = this.state;
       const small = this.mode === 'pond' && fish.species === 'crucian';
+      if (fish.mode === 'charge') {
+        const progress = clamp((elapsed - fish.charge.at) / CHARGE_SECONDS, 0, 1);
+        const speed = 28 - progress * 13;
+        return { x: this.runDirection.x * speed, y: this.runDirection.y * speed };
+      }
       if (fish.mode === 'run' || fish.mode === 'jump') {
         const power = fish.power ? 0.80 + fish.power * 0.20 : 1;
         const speed = (small ? 94 : this.mode === 'pond' ? clamp(109 + fish.weight * 6, 115, 128) : 129) * power;
@@ -2060,7 +2252,8 @@
       else this.slackTime = Math.max(0, this.slackTime - 4 * dt);
       if (state.comparison && this.slackTime >= 0.65 && !this.warnedSlack) {
         this.warnedSlack = true;
-        this.record('slack', '线已垂弯，鱼有甩钩的空间。缓抬竿或沿岸退一步补线。');
+        this.record('slack', state.tutorial ? '线已垂弯，鱼有甩钩的空间。稳住竿角，马上收回松线。'
+          : '线已垂弯，鱼有甩钩的空间。缓抬竿或沿岸退一步补线。');
       } else if (this.slackTime < 0.2) this.warnedSlack = false;
       const hold = this.mode === 'drill' ? 1 : this.holdQuality;
       if (this.slackTime > (fish.stamina > 35 ? 3.85 : 9.5) * hold) {

@@ -18,7 +18,8 @@
     <div class="home-panel">
       <div class="wordmark"><h1>钓途</h1><p>THE LONGEST CAST</p><small>真 实 钓 鱼 模 拟</small></div>
       <nav class="main-actions" aria-label="主菜单">
-        <button class="glass primary" id="start-pond-demo" data-route="demo"><i class="glyph rod-icon" aria-hidden="true"></i>村口野塘试玩</button>
+        <button class="glass primary" id="start-tutorial" type="button"><i class="glyph rod-icon" aria-hidden="true"></i>第一竿 · 轮竿教学</button>
+        <button class="glass" id="start-pond-demo" data-route="demo"><i class="glyph rod-icon" aria-hidden="true"></i>村口野塘 · 三岸对照</button>
         <button class="glass" id="continue"><i class="glyph hook-icon" aria-hidden="true"></i>继续垂钓</button>
         <button class="glass" data-route="maps"><i class="glyph mountains-icon" aria-hidden="true"></i>选择钓场</button>
         <button class="glass" data-workbench="gear"><i class="glyph hook-icon" aria-hidden="true"></i>装备与饵料</button>
@@ -105,7 +106,7 @@
     <canvas id="pond" tabindex="0" width="1360" height="768" aria-label="第一人称钓场"></canvas>
     <div id="stage-shade" aria-hidden="true"></div>
     <nav class="play-toolbar" aria-label="钓场操作">
-      <button class="glass" data-route="home">‹ 菜单</button><button class="glass" id="play-prepare">抛竿准备</button>
+      <button class="glass" data-route="home">‹ 菜单</button><button class="glass" id="play-prepare">抛竿准备</button><button class="glass" id="service-tackle" type="button" hidden>整备钓组</button>
       <button class="glass" data-workbench="gear">装备</button><button class="glass" id="toggle-map">水域图 M</button>
       <button class="glass" data-route="guide">搏鱼指南</button><button class="glass" data-route="debug">张力记录</button>
       <button class="glass" id="equip-field" hidden>取出鱼竿 E</button>
@@ -119,7 +120,7 @@
       <button class="glass" id="end-visit" hidden></button>
     </nav>
     <div class="area-card glass"><strong id="play-location"></strong><span id="play-daypart" hidden></span><span id="play-condition" hidden></span><span id="bait-label">待用饵料</span><b id="play-bait"></b><span id="play-hook-depth" hidden></span></div>
-    <div class="tension-hud" id="tension-hud"><strong id="tension-title">张力 0%</strong><canvas id="tension-arc" width="540" height="92" aria-label="实时鱼线张力"></canvas><small id="tension-note">线组负荷 · 长时间松线易脱钩</small><small id="load-note" hidden></small><small id="reel-note" hidden></small></div>
+    <div class="tension-hud" id="tension-hud" hidden><strong id="tension-title">张力 0%</strong><canvas id="tension-arc" width="540" height="92" aria-label="实时鱼线张力"></canvas><small id="tension-note" hidden></small><small id="load-note" hidden></small><small id="reel-note" hidden></small></div>
     <div class="footing-chip" id="play-footing"></div>
     <section class="water-hud glass" id="water-hud" aria-label="水中状态" hidden>
       <strong id="water-status"></strong>
@@ -130,12 +131,11 @@
       <button class="mini-button" id="control-dive" type="button" aria-describedby="dive-hint">按住潜水 Z</button>
       <small id="dive-hint">浮出水面换气</small>
     </section>
-    <div class="fight-hud" id="fight-hud">
+    <div class="fight-hud" id="fight-hud" hidden>
       <div class="fight-meters">
-        <div class="fight-meter glass"><label for="human-stamina">人 · 耐力</label><div class="meter-well"><span id="human-stamina" role="meter" aria-label="人的耐力"></span></div><output id="human-number"></output></div>
-        <div class="fight-meter fish-stamina glass"><label for="fish-stamina">鱼 · 体力</label><div class="meter-well"><span id="fish-stamina" role="meter" aria-label="鱼的体力"></span></div><output id="fish-number"></output></div>
+        <div class="fight-meter glass"><label for="human-stamina">耐力</label><div class="meter-well"><span id="human-stamina" role="meter" aria-label="人的耐力"></span></div><output id="human-number"></output></div>
+        <div class="fight-meter fish-stamina glass" id="fish-meter"><label for="fish-stamina">鱼 · 体力</label><div class="fish-ring" id="fish-stamina" role="meter" aria-label="鱼的剩余体力"><output id="fish-number"></output></div></div>
       </div>
-      <div class="fight-progress"><span>遛鱼进度</span><div><b id="fight-progress"></b></div></div>
     </div>
     <section class="gear-hud glass"><strong id="gear-label">预装钓组</strong><div id="equipped-summary"></div></section>
     <div class="control-hud" aria-label="辅助操作">
@@ -167,6 +167,11 @@
             <button class="glass" type="button" id="touch-feed-line" aria-label="按住放线，拖动可同时控竿">放线</button>
           </div>
           <button class="glass" type="button" id="touch-track" aria-pressed="false" hidden>追鱼</button>
+          <div class="touch-buttons" id="touch-drag-actions" hidden>
+            <button class="glass" type="button" id="touch-drag-loose" aria-label="放松渔轮泄力">松一点</button>
+            <button class="glass" type="button" id="touch-drag-tight" aria-label="收紧渔轮泄力">紧一点</button>
+          </div>
+          <button class="glass" type="button" id="touch-drag-toggle" aria-expanded="false" aria-controls="touch-drag-actions" hidden>泄力</button>
         </div>
         <div class="touch-buttons touch-swipes" role="group" aria-label="拖动视角和鱼竿">
           <div id="touch-drag" class="touch-swipe" role="group" aria-label="滑动转头">
@@ -183,14 +188,13 @@
       </div>
     </div>
     <section class="scene-message glass" aria-live="polite">
-      <div><strong id="scene-status"></strong><p id="scene-instruction"></p></div>
+      <div><strong id="scene-status"></strong><p id="scene-instruction"></p><div id="capture-note" class="phase-shortcuts" aria-label="当前阶段按键" hidden></div></div>
       <div class="demo-float" id="demo-float" hidden aria-label="漂相信号">
         <span class="demo-float-water" aria-hidden="true"></span><span class="demo-float-stem" aria-hidden="true"></span>
       </div>
       <button class="mini-button" id="do-action"></button>
     </section>
     <ol class="demo-course" id="demo-course" aria-label="本竿进度" hidden><li>备钓</li><li>抛竿</li><li>看漂</li><li>遛鱼</li><li>抄鱼</li></ol>
-    <div class="capture-note" id="capture-note">移动鼠标转头 · 左键拖竿 · 右击抄网</div>
   </section>
 
   <section class="screen guide-screen" id="guide" hidden>
@@ -234,8 +238,10 @@
 <script defer src="view-motion.js"></script>
 <script defer src="input.js"></script>
 <script defer src="touch-controls.js"></script>
+<script defer src="after-action.js"></script>
 <script defer src="career.js"></script>
 <script defer src="readouts.js"></script>
+<script defer src="field-hud.js"></script>
 <script defer src="pond-audio.js"></script>
 <script defer src="pond-demo-ui.js"></script>
 <script defer src="workbench.js"></script>
