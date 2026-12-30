@@ -226,6 +226,26 @@ test('持续卷线把自然小鱼提离水面，伸网时必须等网口实际�
   assert.equal(state.line.reelMode, 'idle');
 });
 
+test('悬鱼重新潜水时空网，提示高度变化并保留同一尾中钩鱼', () => {
+  const sim = bringLightFishOverNet();
+  const { state } = sim;
+  const fish = state.fish;
+  assert.ok(sim.net());
+  assert.equal(state.netMotion.kind, 'air');
+  // Exercise the sweep with a fish that dives before the hoop can pass its body.
+  Object.assign(fish, { air: 0, depth: .36, hanging: false });
+  sim.fishVelocity = { x: 78, y: 0 };
+  for (let frame = 0; frame < 42 && state.netMotion; frame++) {
+    state.elapsed += dt;
+    sim.moveNet(dt);
+  }
+  assert.equal(state.netFinish.outcome, 'miss');
+  assert.match(state.netFinish.reason, /落回了水下/);
+  assert.equal(state.phase, 'fight');
+  assert.equal(state.fish, fish);
+  assert.equal(sim.ecology.population.find(entry => entry.id === fish.id).status, 'hooked');
+});
+
 test('悬起的小鱼在持续放线后靠重力回水，松线期间钩鱼状态仍保持', () => {
   const sim = bringLightFishOverNet();
   const { state } = sim;
