@@ -23,6 +23,7 @@
         rod: { active: null, queued: { x: 0, y: 0 } },
       };
       this.heldCommands = new Map();
+      this.queuedReel = 0;
       this.releases = [];
       this.coarse = matchMedia('(pointer: coarse)');
       this.controls = Object.fromEntries([...root.querySelectorAll('[id^="touch-"]')]
@@ -161,6 +162,7 @@
       return this.bindGesture(element, {
         start: event => {
           origin = { x: event.clientX, y: event.clientY };
+          this.queuedReel = 0;
           this.heldCommands.set(element, { name: 'reel', value });
         },
         move: event => {
@@ -176,6 +178,8 @@
           this.moveDrag('rod', event, .70);
         },
         end: (id, completed) => {
+          const command = this.heldCommands.get(element);
+          if (completed && command && !command.consumed) this.queuedReel = value;
           this.heldCommands.delete(element);
           this.endDrag('rod', id, completed);
         },
@@ -297,6 +301,7 @@
       c.reel.hidden = surveying || !stock;
       if (!reeling || c.reel.hidden) {
         for (const release of this.releaseReels) release();
+        this.queuedReel = 0;
       }
       c['retrieve-line'].disabled = !reeling;
       c['feed-line'].disabled = !reeling;
@@ -307,6 +312,7 @@
     clear() {
       for (const release of this.releases) release();
       for (const swipe of Object.values(this.swipes)) swipe.queued = { x: 0, y: 0 };
+      this.queuedReel = 0;
       this.setTracking(false);
       this.braceLatched = false;
     }
@@ -321,9 +327,15 @@
       if (rodX || rodY) Object.assign(frame, { rodX, rodY, rodManipulating: true });
       if (this.tracking && !this.swipes.look.active) frame.track = true;
       if (this.braceLatched) frame.brace = true;
-      for (const { name, value } of this.heldCommands.values()) {
-        frame[name] = name === 'reel' ? clamp((frame[name] ?? 0) + value, 1) : value;
+      for (const command of this.heldCommands.values()) {
+        const { name, value } = command;
+        if (name === 'reel') {
+          frame.reel = clamp((frame.reel ?? 0) + value, 1);
+          command.consumed = true;
+        } else frame[name] = value;
       }
+      if (frame.reel === undefined && this.queuedReel) frame.reel = this.queuedReel;
+      this.queuedReel = 0;
       return frame;
     }
   }

@@ -139,6 +139,45 @@ test('卷线拖动超过手指抖动距离后才调整竿，收线失效会消�
   assert.equal(touch.rodActive, false);
 });
 
+test('左手保持走位时，逻辑帧之间轻点收放线各执行一次', () => {
+  const { nodes, touch } = harness();
+  pointer(nodes.move, 'pointerdown', 1, 74);
+  for (const [control, direction] of [[nodes['retrieve-line'], -1], [nodes['feed-line'], 1]]) {
+    pointer(control, 'pointerdown', 2);
+    pointer(control, 'pointerup', 2);
+    const frame = touch.consume();
+    assert.ok(frame.moveX > .5);
+    assert.equal(frame.reel, direction);
+    assert.equal(touch.consume().reel, undefined);
+  }
+});
+
+test('长按收放线松手不多走一帧，取消或切换指令会清除待执行的轻点', () => {
+  const { nodes, touch, scene } = harness();
+  const retrieve = nodes['retrieve-line'];
+  const feed = nodes['feed-line'];
+  pointer(feed, 'pointerdown', 1);
+  pointer(feed, 'pointerup', 1);
+  pointer(retrieve, 'pointerdown', 2);
+  assert.equal(touch.consume().reel, -1);
+  assert.equal(touch.consume().reel, -1);
+  pointer(retrieve, 'pointerup', 2);
+  assert.equal(touch.consume().reel, undefined);
+
+  pointer(feed, 'pointerdown', 3);
+  pointer(feed, 'pointercancel', 3);
+  assert.equal(touch.consume().reel, undefined);
+  pointer(feed, 'pointerdown', 4);
+  pointer(feed, 'pointerup', 4);
+  scene({ phase: 'ready', reeling: false });
+  scene();
+  assert.equal(touch.consume().reel, undefined);
+  pointer(feed, 'pointerdown', 5);
+  pointer(feed, 'pointerup', 5);
+  touch.clear();
+  assert.equal(touch.consume().reel, undefined);
+});
+
 test('岸上顶住不会延续为潜水，改变方向后松开全部触点', () => {
   const { nodes, touch, scene, window } = harness();
   pointer(nodes.stance, 'pointerdown', 1);

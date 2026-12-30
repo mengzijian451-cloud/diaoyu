@@ -737,8 +737,14 @@
     const reelLabel = { retrieve: '正在收线', feed: '主动放线', drag: '渔轮泄力出线', cast: '抛投出线' }[state.line.reelMode];
     const reelStop = state.line.length <= 25.01 ? '已收到最短，稳住竿角'
       : state.line.length >= state.line.capacity - .01 ? '已到放线上限' : '线太紧，压竿或跟步卸力后再收';
-    const spoolNote = state.line.reelMode === 'blocked' ? reelStop
+    let spoolNote = state.line.reelMode === 'blocked' ? reelStop
       : reelLabel && reelRate > .01 ? reelLabel + ' · ' + reelRate.toFixed(2) + ' m/s' : '';
+    if (mobile && state.line.capacity > 0 && ['casting', 'waiting', 'bite', 'fight'].includes(state.phase)) {
+      const outside = (state.line.length / tackle.UNITS_PER_METER).toFixed(1);
+      const capacity = (state.line.capacity / tackle.UNITS_PER_METER).toFixed(0);
+      const verb = { retrieve: '收线', feed: '放线', drag: '泄力', cast: '抛投出线' }[state.line.reelMode] ?? '出线';
+      if (state.line.reelMode !== 'blocked') spoolNote = `${verb} ${outside} / ${capacity} m`;
+    }
     $('reel-note').hidden = !spoolNote;
     text($('reel-note'), spoolNote);
     $('load-note').hidden = state.phase !== 'fight' || !Number.isFinite(shove?.horizontalN);

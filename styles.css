@@ -323,6 +323,15 @@ button.glass:hover:not(:disabled) { border-color: #75e5aaab; box-shadow: inset 0
   .play-screen[data-touch-play="true"] .fight-hud { top: calc(env(safe-area-inset-top) + 107px); }
   .play-screen[data-touch-play="true"][data-waterborne="true"] .fight-hud { top: calc(env(safe-area-inset-top) + 130px); }
 }
+@media (orientation: portrait) and (max-width: 360px) {
+  .play-screen[data-touch-play="true"]:not([data-waterborne="true"]) .tension-hud {
+    left: calc(24% + var(--touch-left-inset) + 4px);
+    right: calc(3% + 101px);
+    width: auto;
+    transform: none;
+  }
+  .play-screen[data-touch-play="true"] .tension-hud strong { font-size: clamp(12px, 4.15vw, 15px); }
+}
 @media (orientation: landscape) and (max-height: 440px) {
   .play-screen[data-touch-play="true"] { --touch-gap: 4px; --touch-pad: 56px; }
   .play-screen[data-touch-play="true"] .play-toolbar button { min-height: 30px; }
