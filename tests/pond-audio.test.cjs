@@ -132,6 +132,26 @@ test('自然抄网在举柄、碰水和鱼入袋时各响一次', () => {
   assert.deepEqual(played, [{ name: 'handle', point: player }, { name: 'netDip', point: contact }, { name: 'netCatch', point: mesh }]);
 });
 
+test('放流的水声只在鱼碰到水面时从相应位置发出一次', () => {
+  const audio = new SpatialAudio();
+  const played = [];
+  const world = {};
+  Object.assign(audio, { active: true, world, mixIn: 10, context: { state: 'running' }, line: {},
+    oneShot(name, point) { played.push({ name, point }); } });
+  const state = { player: { x: 420, y: 380 }, elapsed: 7, phase: 'releasing', line: {},
+    events: [{ type: 'release-start' }], surfaceImpacts: [] };
+  audio.update(state, world, 0, .016);
+  assert.deepEqual(played, []);
+  const contact = { id: 1, kind: 'fish-release', x: 455, y: 394, at: 7.65, intensity: .23 };
+  state.surfaceImpacts.push(contact);
+  state.elapsed = 7.66;
+  audio.update(state, world, 0, .016);
+  state.events.push({ type: 'release-swim' });
+  state.elapsed = 7.80;
+  audio.update(state, world, 0, .016);
+  assert.deepEqual(played, [{ name: 'releaseWater', point: contact }]);
+});
+
 test('试啄、抬漂和下顿在各自触水位置发声，提早起竿只响竿柄', () => {
   const audio = new SpatialAudio();
   const played = [];

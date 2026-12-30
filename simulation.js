@@ -43,6 +43,7 @@
   const FISH_WAKE_SECONDS = 0.88;
   const FISH_WAKE_INTERVAL = 0.26;
   const MAX_FISH_WAKES = 32;
+  const RELEASE_WATCH_SECONDS = .72;
   const AIR_CLEARANCE = 0.001;
   const NO_FLEX = Object.freeze({ x: 0, y: 0, z: 0 });
   const CONTACT_NAMES = { rock: '岩礁', log: '倒木', reed: '芦苇' };
@@ -587,11 +588,86 @@
     }
 
     releaseFish() {
+      const motion = this.state?.releaseMotion;
+      if (motion) {
+        if (motion.ownsFish) this.rejoinReleasedFish(motion, false);
+        return;
+      }
       const fish = this.state?.fish;
       if (fish?.id != null && !fish.released && this.state.phase !== 'caught') {
         this.ecology.release(fish.id, fish);
         fish.released = true;
       }
+    }
+
+    startRelease() {
+      const state = this.state;
+      const { fish, player, elapsed } = state;
+      const tool = globalThis.FishingRelease;
+      if (this.mode !== 'pond' || state.phase !== 'caught' || !tool || !fish || this.ecology.landedFish?.id !== fish.id) return false;
+      const plan = tool.plan(this.world, player, fish, state.rod.tip.gripZ);
+      if (!plan) return false;
+
+      state.phase = 'releasing';
+      state.netFinish = null;
+      state.canNet = false;
+      player.walkSpeed = 0;
+      player.resting = false;
+      player.bracing = false;
+      const contactAt = elapsed + plan.lowerSeconds;
+      state.releaseMotion = { ...plan, fish: { ...fish }, startedAt: elapsed, contactAt,
+        endsAt: contactAt + RELEASE_WATCH_SECONDS, departureYaw: plan.yaw, departurePitch: plan.pitch,
+        point: plan.start, yaw: plan.startingYaw, pitch: .13, swimPhase: 0,
+        stage: 'lower', ownsFish: true, progress: 0, surfaceAt: null };
+      this.record('release-start', '把鱼托到水面，等它自己游开。');
+      return true;
+    }
+
+    rejoinReleasedFish(motion, announce) {
+      if (!motion.ownsFish) return false;
+      const launch = { yaw: motion.departureYaw, depth: motion.depth, speed: motion.speed,
+        pitch: motion.departurePitch, phase: 4.7 };
+      if (!this.ecology.releaseCaught(motion.fish.id, motion.target, launch)) return false;
+      motion.ownsFish = false;
+      motion.released = true;
+      if (announce) {
+        this.record('release-swim', '鱼摆了摆尾，游回水里。');
+        Object.assign(this.state.events.at(-1), { fishId: motion.fish.id, point: { ...motion.target } });
+      }
+      return true;
+    }
+
+    moveRelease(dt) {
+      const { releaseMotion: motion, elapsed, player } = this.state;
+      motion.progress = clamp((elapsed - motion.startedAt) / (motion.endsAt - motion.startedAt), 0, 1);
+      angler.recover(player, dt);
+      this.stepEcology(dt, null);
+      if (motion.ownsFish) {
+        const before = motion.point;
+        const pose = globalThis.FishingRelease.sample(motion, elapsed);
+        const point = pose.point;
+        if (point.z <= 0 && !this.world.sample(point.x, point.y).wet) point.z = .06;
+        Object.assign(motion, pose);
+        if (motion.surfaceAt == null && before.z > 0 && point.z <= 0) {
+          const crossed = before.z / (before.z - point.z);
+          const x = approach(before.x, point.x, crossed);
+          const y = approach(before.y, point.y, crossed);
+          const wetPoint = this.world.sample(x, y).wet ? { x, y } : point;
+          motion.surfaceAt = elapsed - dt * (1 - crossed);
+          const size = Math.cbrt(motion.fish.weight ?? .3);
+          const swim = { x: Math.cos(motion.departureYaw), y: Math.sin(motion.departureYaw) };
+          this.addSurfaceImpact('fish-release', wetPoint.x, wetPoint.y, swim, clamp(.12 + size * .13, .15, .34), 0, motion.surfaceAt);
+        }
+        if (elapsed + 1e-6 >= motion.contactAt) this.rejoinReleasedFish(motion, true);
+      }
+      if (!motion.ownsFish) {
+        motion.stage = elapsed - motion.contactAt < .34 ? 'glide' : 'return';
+        const fish = this.ecology.visibleFishById?.(motion.fish.id);
+        if (fish) motion.point = { x: fish.x, y: fish.y, z: -fish.depth * DEPTH_SCALE };
+        if (this.world.id !== 'pond' && dt > 0) this.updateFishWakes(motion.fish.id);
+      }
+      if (elapsed + 1e-6 < motion.endsAt) return this.state;
+      return this.reset(this.state.scenario, { keepPosition: true });
     }
 
     record(type, text) {
@@ -915,6 +991,7 @@
       }
       state.line.reelRate = 0;
       state.line.reelMode = 'idle';
+      if (state.phase === 'releasing') return this.moveRelease(dt);
       const reel = Number.isFinite(input.reel) ? clamp(input.reel, -1, 1) : 0;
       this.driftDroppedRod(dt);
       if (state.netFinish?.outcome === 'miss' && state.phase === 'fight'
@@ -1329,12 +1406,14 @@
       this.nextDisturbance = elapsed + .36;
     }
 
-    updateFishWakes() {
+    updateFishWakes(releasedId = null) {
       const { fishWakes, elapsed } = this.state;
       while (fishWakes.length && elapsed >= fishWakes[0].fadeAt) fishWakes.shift();
       if (elapsed + 1e-9 < this.nextFishWake) return;
       this.nextFishWake = elapsed + FISH_WAKE_INTERVAL;
-      for (const fish of this.ecology.visibleFish()) {
+      const population = releasedId == null ? this.ecology.visibleFish() : [this.ecology.visibleFishById?.(releasedId)];
+      for (const fish of population) {
+        if (!fish) continue;
         const speed = fish.swim?.speed ?? 0;
         if (speed < 6) continue;
         const size = Math.cbrt(fish.weight);

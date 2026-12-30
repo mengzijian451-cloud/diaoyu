@@ -50,6 +50,19 @@ test('all fourteen local species render distinct 3D geometry at a playable viewi
   assert.equal(silhouettes.size, species.length);
 });
 
+test('fish crossing a water plane splits its visible body without rendering faces on the opposite side', () => {
+  const actor = { x: 39, y: 0, depth: 0, angle: 1.08, weight: .52, species: 'carp' };
+  const optics = { ...view(), project(x, y, z) { return { x: 420 + y * 15, y: 240 - z * 15, depth: x }; } };
+  const parts = [tracker(), tracker()];
+  for (const [index, wet] of [false, true].entries()) {
+    assert.ok(draw(parts[index], actor, optics, { z: .04, plane: { z: .04, wet } }));
+    assert.ok(parts[index].polygons.length > 8);
+    const boundary = optics.project(actor.x, 0, .04).y;
+    assert.ok(parts[index].polygons.flat().every(([, y]) => wet ? y >= boundary - 1e-8 : y <= boundary + 1e-8));
+  }
+  assert.equal(draw(tracker(), actor, optics, { z: 4, plane: { z: .04, wet: true } }), false);
+});
+
 test('changing fish heading foreshortens the body, and the modeled mouth follows the same rotation and leap', () => {
   const sideways = { x: 102, y: 0, depth: .16, weight: 1.1, angle: Math.PI / 2, species: 'carp' };
   const forward = { ...sideways, angle: 0 };

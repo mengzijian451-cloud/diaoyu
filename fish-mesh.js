@@ -375,12 +375,35 @@
     });
   }
 
+  function planeIncludes(point, plane) {
+    return plane.wet ? point.z <= plane.z : point.z >= plane.z;
+  }
+
+  function clippedFace(points, plane, project) {
+    const projected = [];
+    let previous = points.at(-1);
+    let inside = planeIncludes(previous, plane);
+    for (const point of points) {
+      const include = planeIncludes(point, plane);
+      if (inside !== include) {
+        const amount = (plane.z - previous.z) / (point.z - previous.z);
+        projected.push(project(mix(previous.x, point.x, amount), mix(previous.y, point.y, amount), plane.z));
+      }
+      if (include) projected.push(project(point.x, point.y, point.z));
+      previous = point;
+      inside = include;
+    }
+    return projected;
+  }
+
   function draw(context, fish, view, options = {}) {
     const { camera, project } = view;
     const depth = Math.max(0, fish.depth || 0);
     const z = options.z ?? -depth * (options.surfaceScale ?? DEPTH_SCALE);
     const center = options.center ?? project(fish.x, fish.y, z);
-    const alpha = visibility(fish, view, options, center, z < .05 ? depth : 0, z);
+    const plane = options.plane;
+    const wet = plane ? plane.wet : z < .05;
+    const alpha = visibility(fish, view, options, center, wet ? depth : 0, z);
     if (alpha < .065) return false;
     const length = fishLength(modelFor(fish.species), fish);
     const pixels = length * (camera.focal || view.width * .65) / center.depth;
@@ -413,7 +436,7 @@
       return screen[index] = project(transformed.x, transformed.y, transformed.z);
     };
     const opticalTint = view.submerged ? sightDistance(fish, view, z) * .11 + .08 : depth * .32;
-    const water = z > .08 ? 0 : clamp(options.turbidity ?? opticalTint, 0, .62);
+    const water = (plane ? !plane.wet : z > .08) ? 0 : clamp(options.turbidity ?? opticalTint, 0, .62);
     const palette = paletteFor(mesh);
     const lightForward = lighting[0] * cos + lighting[1] * sin;
     const lightSide = -lighting[0] * sin + lighting[1] * cos;
@@ -422,9 +445,15 @@
     const upLight = lightUp * cr - lightSide * sr;
     const queue = [];
     for (const face of faces) {
-      const shape = face.indices.map(projectedAt);
-      if (shape.some(point => !point)) continue;
-      const [a, b, c] = face.indices.map(index => world[index]);
+      let shape = face.indices.map(projectedAt);
+      let edges = face.edges;
+      const positions = face.indices.map(index => world[index]);
+      if (plane && !positions.every(point => planeIncludes(point, plane))) {
+        shape = clippedFace(positions, plane, project);
+        edges = null;
+      }
+      if (shape.length < 3 || shape.some(point => !point)) continue;
+      const [a, b, c] = positions;
       const n = normal(a, b, c);
       const gaze = n.x * (camera.x - a.x) + n.y * (camera.y - a.y) + n.z * (camera.z - a.z);
       if (gaze <= 0 && !face.thin) continue;
@@ -433,7 +462,7 @@
         ? Math.max(0, Math.sin(a.x * .24 + a.y * .15 + (view.time || 0) * 1.4)) ** 5 * .09 * (.8 - depth) : 0;
       const light = .81 + Math.max(-.55, reflection) * .28 + caustic;
       const range = shape.reduce((sum, point) => sum + point.depth, 0) / shape.length;
-      queue.push({ shape, material: face.material, light, caustic, range, thin: face.thin, edges: face.edges });
+      queue.push({ shape, material: face.material, light, caustic, range, thin: face.thin, edges });
     }
     if (pixels > 9) {
       const localSide = (camera.y - fish.y) * cos - (camera.x - fish.x) * sin;
@@ -442,7 +471,7 @@
       for (const marking of markings) {
         if (marking.side !== side || marking.kind === 'spot' && pixels < 19 || marking.kind === 'scale' && pixels < 38) continue;
         const shape = marking.points.map(projectedAt);
-        if (shape.some(point => !point)) continue;
+        if (shape.some(point => !point) || (plane && !marking.points.every(index => planeIncludes(world[index], plane)))) continue;
         const range = shape.reduce((sum, point) => sum + point.depth, 0) / shape.length;
         queue.push({ shape, marking, range: range - length * .07 });
       }

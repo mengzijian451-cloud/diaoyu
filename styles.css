@@ -302,6 +302,18 @@ button.glass:hover:not(:disabled) { border-color: #75e5aaab; box-shadow: inset 0
 .play-screen[data-touch-play="true"] .tension-hud { top: 50px; width: min(40vw, 330px); }
 .play-screen[data-touch-play="true"] .meter-well { height: clamp(38px, 11dvh, 86px); }
 .play-screen[data-touch-play="true"] .fight-hud { right: 3%; top: 77px; width: clamp(94px, 16vw, 155px); }
+.play-screen[data-release-view="true"] :is(.area-card, .gear-hud, .tension-hud, .fight-hud, .control-hud,
+  .capture-note, #touch-rod-drag, #touch-catch, .touch-left, .touch-line-actions) { display: none; }
+.play-screen[data-touch-play="true"][data-release-view="true"] .scene-message {
+  bottom: calc(var(--touch-bottom) + 5vh);
+  width: min(62vw, 300px);
+}
+.play-screen[data-release-view="true"] .touch-right { width: auto; }
+.play-screen[data-release-view="true"] #touch-drag {
+  width: var(--touch-key);
+  min-height: var(--touch-key);
+  font-size: .68rem;
+}
 
 @media (orientation: portrait) {
   .play-screen[data-touch-play="true"] .scene-message {

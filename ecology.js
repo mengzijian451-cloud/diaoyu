@@ -301,6 +301,11 @@
       return this.population.filter(fish => fish.status === 'free').map(fish => this.visiblePose(fish));
     }
 
+    visibleFishById(id) {
+      const fish = this.population.find(entry => entry.id === id && entry.status === 'free');
+      return fish ? this.visiblePose(fish) : null;
+    }
+
     advance(hook) {
       const presentation = this.presentation;
       const spot = presentation && this.describeSpot(hook);
@@ -507,7 +512,7 @@
     }
 
     swimPose(fish) {
-      return this.pondLocomotion ? fish.motion : fish.feedingMotion;
+      return this.pondLocomotion || fish.releaseGlide ? fish.motion : fish.feedingMotion;
     }
 
     baitAction(fish, age) {
@@ -595,6 +600,12 @@
     swim(fish, spot, behavior) {
       const rules = SPECIES[fish.species];
       const water = this.world.sample(fish.x, fish.y);
+      const glide = fish.releaseGlide;
+      if (glide && !spot && this.time < glide.until) {
+        this.steer(fish, glide.target, glide.speed, glide.depth, water, false, true);
+        return;
+      }
+      if (glide) delete fish.releaseGlide;
       const station = spot && this.presentation?.fish === fish && !this.presentation.trail
         ? this.feedingStation(fish, spot) : null;
       let target;
@@ -677,7 +688,8 @@
       const x = fish.x + dx, y = fish.y + dy;
       const mid = this.world.sample(fish.x + dx * 0.5, fish.y + dy * 0.5);
       const next = this.world.sample(x, y);
-      const clear = mid.wet && mid.depth > 0.09 && next.wet && next.depth > 0.09;
+      const clear = mid.wet && mid.depth > 0.09 && next.wet && next.depth > 0.09
+        && !(fish.releaseGlide && (mid.reeds || next.reeds));
       if (clear) {
         fish.x = x;
         fish.y = y;
@@ -712,12 +724,14 @@
       return this.snapshot(fish);
     }
 
-    release(id, position) {
+    release(id, position, launch) {
       const fish = this.population.find((entry) => entry.id === id && entry.status === 'hooked');
       if (!fish) return false;
+      let water;
       if (position && [position.x, position.y].every(Number.isFinite)) {
         const location = this.world.sample(position.x, position.y);
         if (location.wet && location.depth >= 0.14) {
+          water = location;
           fish.x = position.x;
           fish.y = position.y;
           fish.depth = preferredDepth(fish, location, this.world.condition, this.world.daypart);
@@ -725,13 +739,51 @@
       }
       fish.status = 'free';
       fish.feedingMotion = undefined;
+      delete fish.releaseGlide;
       if (fish.motion) fish.motion = { ...fish.motion, speed: 0, drive: 0, turn: 0, pitch: 0 };
-      fish.previousPose = { x: fish.x, y: fish.y, depth: fish.depth, angle: fish.displayAngle, motion: fish.motion };
       fish.alert = 0.82;
       fish.hunger = Math.max(0.18, fish.hunger - 0.22);
       fish.coolUntil = this.time + 7;
       fish.escape = fish.home;
+      if (water && !this.world.comparison && Number.isFinite(launch?.yaw) && Number.isFinite(launch.depth)) {
+        this.beginReleaseGlide(fish, water, launch);
+      }
+      fish.previousPose = { x: fish.x, y: fish.y, depth: fish.depth, angle: fish.displayAngle, motion: fish.motion };
       return true;
+    }
+
+    beginReleaseGlide(fish, water, { yaw, depth, speed, pitch, phase }) {
+      const cruise = SPECIES[fish.species].cruise;
+      const initialSpeed = Number.isFinite(speed) ? clamp(speed, 0, cruise * 2.2) : cruise * .72;
+      let target = { x: fish.x, y: fish.y };
+      let targetDepth = water.depth;
+      let score = 0;
+
+      // Check the full corridor, since a deeper endpoint may be across a sandbar or behind reeds.
+      for (const turn of [0, -.38, .38, -.76, .76, -1.22, 1.22]) {
+        const dx = Math.cos(yaw + turn), dy = Math.sin(yaw + turn);
+        for (let reach = 3; reach <= 36; reach += 3) {
+          const x = fish.x + dx * reach, y = fish.y + dy * reach;
+          const ahead = this.world.sample(x, y);
+          if (!ahead.wet || ahead.depth < .14 || ahead.reeds) break;
+          const candidate = reach - Math.abs(turn) * 12 + clamp(ahead.depth - water.depth, 0, .55) * 7;
+          if (candidate <= score) continue;
+          score = candidate;
+          target = { x, y };
+          targetDepth = ahead.depth;
+        }
+      }
+
+      fish.depth = clamp(depth, .015, water.depth - BOTTOM_CLEARANCE);
+      fish.angle = fish.displayAngle = yaw;
+      fish.motion = {
+        speed: initialSpeed, drive: initialSpeed, turn: 0, effort: .38,
+        pitch: Number.isFinite(pitch) ? clamp(pitch, -.48, .48) : 0,
+        phase: Number.isFinite(phase) ? phase : fish.id * 1.73,
+      };
+      const dive = Math.min(Math.max(fish.depth, targetDepth - BOTTOM_CLEARANCE), fish.depth + .39);
+      fish.releaseGlide = { target, depth: dive, speed: Math.max(cruise * 1.39, initialSpeed), until: this.time + 1.15 };
+      if (score > 0) fish.escape = target;
     }
 
     land(id) {
@@ -741,11 +793,11 @@
       return true;
     }
 
-    releaseCaught(id, position) {
-      if (this.landedFish?.id !== id) return false;
+    releaseCaught(id, position, launch) {
+      if (!this.landedFish || this.landedFish.id !== id) return false;
       this.population.push(this.landedFish);
       this.landedFish = null;
-      return this.release(id, position);
+      return this.release(id, position, launch);
     }
   }
 

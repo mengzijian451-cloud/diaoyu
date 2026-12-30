@@ -573,6 +573,53 @@ test('自然抄网从水下托鱼到收网时钓线不断开，竿梢连续回�
   }
 });
 
+test('放流时湿手跟着原鱼的三维位置，水线分层且交回种群后不再画手持的鱼', () => {
+  require('../fish-mesh.js');
+  const mesh = globalThis.FishingFishMesh;
+  const view = { ...viewAt(0, -.54), reducedMotion: false };
+  const fish = { id: 14, x: 214, y: 322, species: 'carp', angle: -.8, weight: 1.4 };
+  const motion = { mode: 'hands', point: { x: 214, y: 322, z: .02 }, target: { x: 220, y: 322, z: -2.55 },
+    yaw: .43, pitch: .14, ownsFish: true, fish, swimPhase: 2.5, startedAt: 7, contactAt: 7.77 };
+  const state = { ...readyState(0), mode: 'pond', phase: 'releasing', elapsed: 7.68, releaseMotion: motion };
+  const original = mesh.draw;
+  const body = [];
+  mesh.draw = (context, actor, current, pose) => { body.push({ actor, pose }); return original(context, actor, current, pose); };
+  try {
+    const above = strokesInFrame(state, view);
+    const wet = strokesInFrame(state, view, drawSubsurfaceLine);
+    assert.ok(above.some(stroke => stroke.color === '#cfa282'));
+    assert.ok(wet.some(stroke => stroke.color === '#cfa282'));
+    assert.ok(above.every(stroke => stroke.color !== '#eee8c9d9'));
+    assert.deepEqual(body.map(({ actor, pose }) => [actor.id, actor.x, actor.y, actor.angle, pose.z, pose.plane.wet]),
+      [[14, 214, 322, .43, .02, false], [14, 214, 322, .43, .02, true]]);
+
+    const released = { ...state, elapsed: 7.89, releaseMotion: { ...motion, ownsFish: false,
+      point: { x: 232, y: 325, z: -3 } } };
+    const withdrawn = strokesInFrame(released, view);
+    assert.ok(withdrawn.some(stroke => stroke.color === '#cfa282'));
+    strokesInFrame(released, view, drawSubsurfaceLine);
+    assert.equal(body.length, 2);
+  } finally {
+    mesh.draw = original;
+  }
+});
+
+test('用网放流时保留伸到水下的网柄和网袋，收网后不再出现网圈或竿线', () => {
+  const view = viewAt(0, -.55);
+  const motion = { mode: 'net', point: { x: 249, y: 323, z: -2.74 }, target: { x: 249, y: 323, z: -3.5 },
+    yaw: .04, ownsFish: true, startedAt: 7, contactAt: 7.93,
+    fish: { id: 11, species: 'crucian', weight: .24 } };
+  const state = { ...readyState(0), mode: 'pond', phase: 'releasing', elapsed: 7.92, releaseMotion: motion };
+  const above = strokesInFrame(state, view);
+  const wet = strokesInFrame(state, view, drawSubsurfaceLine);
+  assert.ok(above.some(stroke => stroke.color === '#c4ae80'));
+  assert.ok(wet.some(stroke => stroke.color === '#7eaaa3'));
+  assert.ok(wet.some(stroke => stroke.color === '#86a998'));
+  const retracted = { ...state, elapsed: 8.66, releaseMotion: { ...motion, ownsFish: false } };
+  assert.equal(strokesInFrame(retracted, view).length, 0);
+  assert.equal(strokesInFrame(retracted, view, drawSubsurfaceLine).length, 0);
+});
+
 test('真实收线带动摇柄，泄力出线只转线杯', () => {
   const view = { ...viewAt(0, -.24), reducedMotion: false, tackleVisual: {} };
   const state = { ...readyState(0), rig: { reel: { capacity: 140 } }, elapsed: 1, line: { reelRate: -1.1, reelMode: 'retrieve' } };

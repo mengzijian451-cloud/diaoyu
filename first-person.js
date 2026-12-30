@@ -1477,7 +1477,7 @@
   function drawImpactSpray(ctx, camera, impact, age) {
     const { id, x, y, intensity, kind, dx = 0, dy = 0 } = impact;
     if (age > .55 || intensity < .14) return;
-    const small = kind === 'cast-entry' ? .64 : kind === 'net-entry' ? .80 : 1;
+    const small = kind === 'cast-entry' ? .64 : kind === 'net-entry' ? .80 : kind === 'fish-release' ? .60 : 1;
     const random = seeded(Math.imul(id, 391193) ^ 523917);
     const particles = Math.round((3 + intensity * 10) * small);
     const direction = Math.atan2(dy, dx);
@@ -1505,7 +1505,7 @@
       for (const impact of surfaceImpacts) {
         const age = elapsed - impact.at;
         const { kind, intensity } = impact;
-        const small = kind === 'cast-entry';
+        const small = kind === 'cast-entry' || kind === 'fish-release';
         const life = small ? .76 : kind === 'wade' || kind === 'net-entry' ? .9 : 1.32;
         if (age < 0 || age >= life) continue;
         const center = project(camera, impact.x, impact.y, .10);
@@ -3024,7 +3024,7 @@
       const motion = reducedMotion ? 0 : time;
       const player = state.player;
       const target = world.suggestedCast[state.scenario] ?? world.suggestedCast.shore;
-      const eyeZ = eyeHeight(world, player);
+      const eyeZ = eyeHeight(world, player) - (globalThis.FishingViewMotion?.releaseCrouch?.(state) ?? 0);
       const yaw = options.yaw ?? Math.atan2(target.y - player.y, target.x - player.x);
       const pitch = options.pitch ?? Math.atan2(-eyeZ, Math.hypot(target.x - player.x, target.y - player.y));
       if (state.phase !== this.lastPhase) {

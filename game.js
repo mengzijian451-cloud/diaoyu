@@ -230,6 +230,7 @@
   function route(page) {
     if (!pages.includes(page)) return;
     if (screen === 'play' && page !== 'play') {
+      if (simulation.state.phase === 'releasing') reset({keepPosition:true});
       if (['home','prepare'].includes(page) && simulation.state.phase === 'ready' && simulation.state.player.equipped) simulation.equip(false);
       clearMotion();
       if (document.fullscreenElement === $('play')) document.exitFullscreen().catch(() => {});
@@ -524,7 +525,7 @@
     if (screen !== 'play') return;
     if (visit?.kind === 'survey' && !['reset','rest','view'].includes(action)) return;
     const { phase, player } = simulation.state;
-    if (phase === 'fallen' || phase === 'caught') return;
+    if (phase === 'fallen' || phase === 'caught' || phase === 'releasing') return;
     if (action === 'equipment') { equipForFishing(payload.stow); return; }
     if (action === 'cycle-bait') { cycleFieldBait(); return; }
     if (action === 'drop-rod' || (action === 'retrieve' && isSwimming(player))) {
@@ -664,6 +665,7 @@
     if (!$('play-daypart').hidden) text($('play-daypart'), world.daypart.clock + ' · ' + world.daypart.name);
     $('play').dataset.emptyHanded = String(!equipped);
     $('play').dataset.waterborne = String(swimming);
+    $('play').dataset.releaseView = String(state.phase === 'releasing');
     const canPickUpRod = simulation.canPickUpRod();
     touchControls.setScene({ phase: state.phase, prepared: state.baited, equipped, stock: state.line.capacity,
       rodDropped: Boolean(state.droppedRod), canPickUp: canPickUpRod, swimming, canDive: !sinking,
@@ -774,6 +776,8 @@
     const recentEvent = lastEvent && state.elapsed - lastEvent.time < 2.3 ? lastEvent : null;
     const justReturned = lastEvent?.type === 'cast-cancelled' && state.elapsed - lastEvent.time < 2;
     const messages = {
+      releasing: state.releaseMotion?.ownsFish ? ['放流', state.releaseMotion.mode === 'net' ? '把网轻轻浸入水中。' : '把鱼托到水面。']
+        : ['鱼已回到水里', '等它摆尾游开。'],
       ready: justReturned ? ['钩饵已收回', lastEvent.text]
         : ['准备抛投', preview?.valid ? '按 F 投向现在的竿向。左键拖动可调整鱼竿。' : preview?.reason ?? '调整竿向，选一处水面。','抛竿 F','cast'],
       casting: ['抛投','钩饵正在飞向落点。'],
@@ -901,16 +905,27 @@
     const touch = touchControls.consume();
     let controls={...input.consume(dt),...auxiliary,...touch};
     const state=simulation.state;
+    const releasing = state.phase === 'releasing';
     controls.brace ||= hudBrace;
+    if (releasing) controls.track = true;
     if(view==='first') {
       controls=globalThis.FishingViewMotion.stepView(camera,controls,state.player,
-        globalThis.FishingViewMotion.focusPoint(state),globalThis.FishingFirstPerson.eyeHeight(world,state.player),dt,state.player.equipped ? state : null);
+        globalThis.FishingViewMotion.focusPoint(state),globalThis.FishingFirstPerson.eyeHeight(world,state.player)
+          - (globalThis.FishingViewMotion.releaseCrouch?.(state) ?? 0),dt,state.player.equipped ? state : null);
       controls.viewYaw = camera.yaw;
       controls.viewPitch = camera.pitch;
       controls.rodManipulating ||= Boolean(auxiliary.rodX || auxiliary.rodY);
     }
     const wasFighting = state.phase === 'fight';
     simulation.step(controls,dt);
+    if (releasing && simulation.state !== state) {
+      clearMotion();
+      resultAt = pendingCatch = null;
+      choiceLocked = false;
+      input.aim = null;
+      if (state.releaseMotion.released) notify('已放流，图鉴记录已保存。');
+      return;
+    }
     fieldAudio.update(state, world, camera.yaw, dt);
     const finished = ['caught','lost','fallen'].includes(state.phase);
     const ending = wasFighting && finished ? state.outcome?.evidence : null;
@@ -1086,14 +1101,30 @@
   function acceptCatch(keep) {
     if(choiceLocked||!pendingCatch)return;
     choiceLocked=true;
+    let releasing = false;
     if(simulation.state.mode!=='drill') {
-      if(!keep&&simulation.state.fish?.id!=null) simulation.ecology.releaseCaught(simulation.state.fish.id,simulation.state.fish);
+      if (!keep && simulation.state.fish?.id != null) {
+        releasing = simulation.startRelease?.() ?? false;
+        if (!releasing) simulation.ecology.releaseCaught(simulation.state.fish.id, simulation.state.fish);
+      }
       profiles.settle(career,pendingCatch,keep);
       simulation.skill = career.skill;
-      notify(keep?'已收入鱼护，渔获已记录。':'已放流，图鉴记录已保存。');
+      if (!releasing) notify(keep?'已收入鱼护，渔获已记录。':'已放流，图鉴记录已保存。');
     }
     save();
-    reset({keepPosition:true});
+    if (releasing) {
+      clearMotion();
+      view = 'first';
+      perspectiveDrawn = false;
+      const { player, releaseMotion } = simulation.state;
+      const { start } = releaseMotion;
+      const dx = start.x - player.x;
+      const dy = start.y - player.y;
+      camera.yaw = Math.atan2(dy, dx);
+      camera.pitch = Math.atan2(start.z - globalThis.FishingFirstPerson.eyeHeight(world, player),
+        Math.max(24, Math.hypot(dx, dy)));
+      camera.lineView = null;
+    } else reset({keepPosition:true});
     route('play');
   }
 

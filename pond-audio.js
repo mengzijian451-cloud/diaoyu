@@ -75,6 +75,7 @@
     handle: { seconds: 0.16, high: 1360, low: 380, grains: 6, level: 0.18 },
     netDip: { seconds: .33, high: 3480, low: 380, grains: 8, tail: 1.7, drops: [650, 3, .09], level: .30 },
     netCatch: { seconds: .24, high: 1770, low: 210, grains: 6, tail: 2.1, level: .28 },
+    releaseWater: { seconds: .35, high: 2380, low: 400, grains: 8, tail: 1.7, drops: [540, 3, .075], level: .29 },
     breath: { seconds: 0.55, high: 1600, low: 280, attack: 0.17, tail: 1.5, level: 0.33 },
     bankBird: { seconds: .60, high: 4700, low: 1150, call: 'bird', level: .17 },
     reedInsects: { seconds: .98, high: 5500, low: 2400, call: 'insects', level: .145 },
@@ -161,7 +162,7 @@
   };
 
   const impactVoices = {
-    wade: 'wade', 'swim-entry': 'splash', 'fish-exit': 'fishBreak', 'fish-entry': 'fishDrop', 'net-entry': 'netDip',
+    wade: 'wade', 'swim-entry': 'splash', 'fish-exit': 'fishBreak', 'fish-entry': 'fishDrop', 'net-entry': 'netDip', 'fish-release': 'releaseWater',
   };
   const contactVoices = { rock: 'rockRub', log: 'woodRub', reed: 'reedRub' };
 

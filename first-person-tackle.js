@@ -576,6 +576,10 @@
   }
 
   function drawSubsurfaceLine(context, state, view) {
+    if (state.phase === 'releasing' && state.releaseMotion) {
+      if (!view.submerged) drawRelease(context, state, view, true);
+      return;
+    }
     if (!state.rod?.tip) return;
     const net = view.afloat ? null : netFrame(state, view);
     state = netRodPose(state, net);
@@ -1633,12 +1637,186 @@
     }
   }
 
+  function releaseBody(motion) {
+    if (!motion.ownsFish || !motion.fish) return null;
+    const { point, fish } = motion;
+    return { ...fish, ...point, angle: motion.yaw, hanging: false, air: Math.max(0, point.z),
+      depth: Math.max(0, -point.z / 23),
+      swim: { phase: motion.swimPhase ?? 0, pitch: motion.pitch ?? 0, speed: 0, effort: .18 } };
+  }
+
+  function drawReleaseBody(context, view, motion, fish, wet) {
+    if (!fish || wet && view.occluded?.(fish.x, fish.y, fish.z)) return;
+    globalThis.FishingFishMesh?.draw(context, fish, view, { z: fish.z, roll: 0, clarity: view.clarity,
+      pitch: motion.pitch ?? 0, plane: { z: .04, wet },
+      alpha: wet ? clamp(.57 + (view.clarity ?? .82) * .27 - fish.depth * .17, .38, .80) : 1 });
+  }
+
+  function releaseHandsPose(view, motion, point, age) {
+    const open = smooth(age / .17);
+    const retract = smooth((age - .13) / .51);
+    const yaw = motion.yaw;
+    const size = clamp(Math.min(view.width / 840, view.height / 465), .50, 1.24);
+    const halfLength = globalThis.FishingFishMesh?.mouth({ ...motion.fish, x: 0, y: 0, angle: 0 }, 0,
+      { pitch: 0, roll: 0 }).x ?? 4;
+    const center = view.project(point.x, point.y, point.z);
+    if (!center) return [];
+    return [-1, 1].flatMap(side => {
+      const along = side * halfLength * .36 - retract * 3.8;
+      const across = side * (1.05 + halfLength * .11 + open * 2.3);
+      const x = point.x + Math.cos(yaw) * along - view.camera.forwardY * across;
+      const y = point.y + Math.sin(yaw) * along + view.camera.forwardX * across;
+      const z = point.z - halfLength * .16 - .26 + open * 2.6 + retract * 3.7;
+      const base = view.project(x, y, z);
+      if (!base) return [];
+      const hand = { x: mix(base.x, view.width * (.5 + side * .25), retract),
+        y: mix(base.y, view.height + size * 30, retract) };
+      const above = view.project(x, y, .04)?.y ?? view.height;
+      const surface = mix(above, view.height, retract);
+      const angle = clamp(Math.atan2(center.x - base.x, Math.max(2, base.y - center.y)), -.84, .84);
+      return [{ hand, side, surface, size, angle: mix(angle, side * .41, open), openness: mix(.48, 1, open),
+        cuffWetness: clamp(-z / 3.4, 0, 1) }];
+    });
+  }
+
+  function drawReleaseSleeve(context, view, { hand, side, size, angle, cuffWetness }) {
+    // Join the sleeve to the glove's rotated wrist before shaping it back to the shoulder.
+    const gloveAngle = angle * side;
+    const cuffX = hand.x + side * size * (13 * Math.cos(gloveAngle) - 16 * Math.sin(gloveAngle));
+    const cuffY = hand.y + size * (13 * Math.sin(gloveAngle) + 16 * Math.cos(gloveAngle));
+    const shoulderX = view.width * (.5 + side * .35);
+    const upper = Math.min(view.width * .115, view.height * .105);
+    const shoulderY = view.height + upper + 11;
+    const length = Math.hypot(shoulderX - cuffX, shoulderY - cuffY);
+    if (cuffY >= view.height + 12 || length < 24) return;
+    const wrist = 14 * size;
+    const turn = side * upper * .24;
+    context.save();
+    context.translate(cuffX, cuffY);
+    context.rotate(Math.atan2(cuffX - shoulderX, shoulderY - cuffY));
+
+    const wool = context.createLinearGradient(-upper * .9, 0, upper * .95, 0);
+    wool.addColorStop(0, '#30372d');
+    wool.addColorStop(.35, '#5c6046');
+    wool.addColorStop(.63, '#4a503b');
+    wool.addColorStop(1, '#25302b');
+    context.beginPath();
+    context.moveTo(-wrist, -4 * size);
+    context.quadraticCurveTo(0, -8 * size, wrist, -3 * size);
+    context.bezierCurveTo(wrist + turn, length * .24, upper * .83 + turn, length * .61, upper, length);
+    context.lineTo(-upper, length);
+    context.bezierCurveTo(-upper * .68 + turn, length * .60, -wrist + turn, length * .25, -wrist, -4 * size);
+    context.closePath();
+    context.fillStyle = wool;
+    context.fill();
+    context.clip();
+
+    const cuff = context.createLinearGradient(0, -4 * size, 0, 18 * size);
+    cuff.addColorStop(0, `rgba(32,45,40,${.34 + cuffWetness * .38})`);
+    cuff.addColorStop(.62, `rgba(39,51,43,${.18 + cuffWetness * .31})`);
+    cuff.addColorStop(1, 'rgba(39,51,43,0)');
+    context.fillStyle = cuff;
+    context.fillRect(-upper, -6 * size, 2 * upper, 25 * size);
+    context.beginPath();
+    context.moveTo(-wrist, 8 * size);
+    context.quadraticCurveTo(0, 11 * size, wrist + turn * .1, 7 * size);
+    context.strokeStyle = '#aaa27a73';
+    context.lineWidth = Math.max(.65, 1.15 * size);
+    context.stroke();
+
+    context.beginPath();
+    context.moveTo(-wrist * .48, 11 * size);
+    context.bezierCurveTo(-wrist * .42 + turn, length * .35, upper * .13 + turn, length * .71, upper * .24, length);
+    context.strokeStyle = '#b0a27b39';
+    context.lineWidth = Math.max(.75, 1.55 * size);
+    context.stroke();
+    context.restore();
+  }
+
+  function drawReleaseHands(context, view, motion, drawBody, age, wet) {
+    const anchor = motion.ownsFish ? motion.point : motion.target;
+    const hands = releaseHandsPose(view, motion, anchor, age);
+    const opacity = 1 - smooth((age - .43) / .23);
+    if (!wet && opacity > 0) {
+      context.save();
+      context.globalAlpha *= opacity;
+      for (const hand of hands) drawReleaseSleeve(context, view, hand);
+      context.restore();
+    }
+    drawBody();
+    if (opacity <= 0) return;
+    for (const { hand, side, surface, size, angle, openness } of hands) {
+      context.save();
+      context.globalAlpha *= opacity * (wet ? .79 : 1);
+      context.beginPath();
+      const boundary = clamp(surface, 0, view.height);
+      if (wet) context.rect(0, boundary, view.width, view.height - boundary);
+      else context.rect(0, 0, view.width, boundary);
+      context.clip();
+      drawPaddleHand(context, hand, size, side, angle, openness);
+      context.restore();
+      if (wet || view.reducedMotion || age < .09 || age > .47) continue;
+      for (let drop = 0; drop < 3; drop++) {
+        const fall = age - .10 - drop * .055;
+        const y = hand.y + 13 * size + fall * fall * 88;
+        if (fall > 0 && fall < .23 && y < surface) oval(context, hand.x + side * (4 + drop * 3) * size, y,
+          1.05 * size, 1.8 * size, `rgba(217,241,227,${.56 * (1 - fall / .23)})`);
+      }
+    }
+  }
+
+  function releaseNetFrame(state, view, motion, age) {
+    const { player, netFinish } = state;
+    const anchor = motion.ownsFish ? motion.point : motion.target;
+    const radiusX = netFinish?.radiusX ?? 19;
+    const radiusY = netFinish?.radiusY ?? 15;
+    const drawIn = smooth(age / .63);
+    const lower = (state.elapsed - motion.startedAt) / Math.max(.01, motion.contactAt - motion.startedAt);
+    const mouthOpen = smooth((lower - .44) / .56);
+    const offset = mix(1.4, radiusX * .42, mouthOpen);
+    const x = mix(anchor.x - Math.cos(motion.yaw) * offset, player.x, drawIn * .49);
+    const y = mix(anchor.y - Math.sin(motion.yaw) * offset, player.y, drawIn * .49);
+    const z = anchor.z + mix(5.8, 1.4, mouthOpen) + drawIn * 12;
+    const depth = view.world?.sample?.(x, y)?.depth;
+    const drop = Number.isFinite(depth) ? clamp(z + depth * 23 - .35, 1, 11) : 9.5;
+    return { x, y, z, yaw: motion.yaw, radiusX, radiusY, drop, kind: 'water', natural: true,
+      tilt: mix(mix(.09, -.38, mouthOpen), .12, drawIn), weight: 1 - smooth((age - .36) / .32),
+      extension: 1 - drawIn, haul: drawIn, endedAt: motion.contactAt };
+  }
+
+  function drawRelease(context, state, view, wet) {
+    const { releaseMotion: motion, elapsed } = state;
+    const age = motion.ownsFish ? 0 : Math.max(0, elapsed - (motion.contactAt ?? elapsed));
+    const fish = releaseBody(motion);
+    const drawBody = () => drawReleaseBody(context, view, motion, fish, wet);
+    if (motion.mode !== 'net') {
+      drawReleaseHands(context, view, motion, drawBody, age, wet);
+      return;
+    }
+    const net = releaseNetFrame(state, view, motion, age);
+    if (net.weight <= .03) return;
+    const size = clamp(Math.min(view.width / 870, view.height / 430), .48, 1.7);
+    const left = { x: view.width * .29 + 18 * size * net.extension,
+      y: mix(view.height * .87 - 23 * size, view.height + 25 * size, net.haul) };
+    const pose = { size, left };
+    if (wet) {
+      drawNetHandle(context, view, net, pose, true);
+      drawNetBag(context, view, net, true, drawBody);
+    } else drawNet(context, state, view, net, pose, drawBody);
+  }
+
   function draw(context, state, view) {
     const { project } = view;
     if (!state.player || !project) return;
     context.save();
     context.lineCap = 'round';
     context.lineJoin = 'round';
+
+    if (state.phase === 'releasing' && state.releaseMotion) {
+      drawRelease(context, state, view, Boolean(view.submerged));
+      context.restore();
+      return;
+    }
 
     const release = drawDroppedRod(context, state, view);
     if (view.afloat) {

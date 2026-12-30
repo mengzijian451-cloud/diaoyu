@@ -10,6 +10,7 @@
 
   function focusPoint(state) {
     if (state.phase === 'waiting' || state.phase === 'bite') return state.bobber;
+    if (state.phase === 'releasing') return state.releaseMotion?.point ?? null;
     if (state.phase !== 'fight' || !state.fish) return null;
     if (state.netMotion?.capture) return { ...state.netMotion, z: state.netMotion.z - 3.4 };
     if (state.fish.hanging) {
@@ -27,6 +28,13 @@
     if (state.player?.submerged) return { ...state.fish, z: -23 * state.fish.depth };
     if (state.canNet || state.fish.depth < 0.22) return state.fish;
     return state.line.waterPoint ?? state.fish;
+  }
+
+  function releaseCrouch(state) {
+    if (state.phase !== 'releasing' || !state.releaseMotion) return 0;
+    const { startedAt, endsAt, mode } = state.releaseMotion;
+    const bend = clamp(Math.min((state.elapsed - startedAt) / .45, (endsAt - state.elapsed) / .46), 0, 1);
+    return (mode === 'hands' ? 8 : 5) * bend * bend * (3 - 2 * bend);
   }
 
   function assistedTurn(error, radiansPerSecond, dt) {
@@ -126,5 +134,5 @@
     return { ...controls, moveX: -moveY * east - moveX * south, moveY: -moveY * south + moveX * east };
   }
 
-  globalThis.FishingViewMotion = { focusPoint, stepView };
+  globalThis.FishingViewMotion = { focusPoint, releaseCrouch, stepView };
 })();
